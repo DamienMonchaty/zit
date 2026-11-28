@@ -1135,6 +1135,7 @@ fn appDeinit(win: *dvui.Window) void {
     graph_view.clearDrop();
     graph_view.drag_source.deinit(gpa);
     picked_lines.deinit(gpa);
+    rebase_view.freeLinePicks();
     pr_list.pr_comment.deinit(gpa);
     pr_editor.clearPrEdit();
     pr_create.clearPrCreate();

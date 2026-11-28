@@ -796,6 +796,26 @@ pub fn runResolve() void {
     _ = writeConflictFile(next, true);
 }
 
+/// The region asked for answered with the lines picked in its two sides.
+pub fn requestResolveLines(index: usize) void {
+    if (repo_io.action != .none) return;
+    repo_io.action_conflict = index;
+    repo_io.action = .resolve_lines;
+}
+
+pub fn runResolveLines() void {
+    if (repo_io.action_conflict >= app.conflicts.len) return;
+    const region = app.conflicts[repo_io.action_conflict];
+    const picks = rebase_view.linePicksFor(region) orelse return;
+    const next = git.resolveWithLines(app.gpa, app.conflict_text, region, picks[0], picks[1]) catch {
+        setCommandError("Out of memory resolving that conflict.");
+        return;
+    };
+    defer app.gpa.free(next);
+    rebase_view.clearLinePicks();
+    _ = writeConflictFile(next, true);
+}
+
 /// Every region that resolves on its own, at once: each keeps the side that
 /// changed it, line by line at the finest. The file written in one pass —
 /// one region at a time was a copy of all of it for each, 345 ms for 250

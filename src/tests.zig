@@ -333,6 +333,7 @@ fn resetUiGlobals() void {
     }
     dialog_views.repo_dialog = .none;
     app.picked_lines.deinit(app.gpa);
+    rebase_view.freeLinePicks();
     app.picked_lines = .empty;
     pr_list.pr_comment.deinit(app.gpa);
     pr_editor.clearPrEdit();
@@ -882,6 +883,52 @@ fn makeConflictedPair(tmp: *std.testing.TmpDir, dir: []const u8) !void {
 // reason this test is worth its runtime: without it `git merge --continue`
 // opens an editor, and `run.git` blocks the UI thread until something closes
 // it — a frozen window with no way back. A test that hangs here has found it.
+test "a conflict answered line by line, GitKraken's way, keeps the lines picked" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "f.txt", "top\nmid\nend\n");
+    try expectGit(dir, &.{ "switch", "-q", "-c", "feat" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = "top\nfeat one\nfeat two\nend\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "feat" });
+    try expectGit(dir, &.{ "switch", "-q", "main" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = "top\nmain one\nmain two\nend\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "main" });
+    // It stops at the conflict: what is wanted here, so not checked.
+    var merged = try run.git(app.gpa, app.app_io, dir, &.{ "merge", "feat" });
+    merged.deinit(app.gpa);
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectChange("f.txt", .unstaged);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(@as(usize, 1), app.conflicts.len);
+    try expectNoTag("conflict:use_lines");
+
+    // "main one" by a click on its line, "feat two" from the other side.
+    try clickAt(try tagCenter("conflict_line:ours"));
+    rebase_view.toggleLinePick(app.conflicts[0], 1, 1);
+    try dvui.testing.settle(frameArrowCursor);
+    // The output shows them where they will go, before they are used.
+    _ = try tagRect("output_preview:main one");
+    _ = try tagRect("output_preview:feat two");
+    try clickAt(try tagCenter("conflict:use_lines"));
+    const now = try tmp.dir.readFileAlloc(app.app_io, "f.txt", app.gpa, .limited(256));
+    defer app.gpa.free(now);
+    try std.testing.expectEqualStrings("top\nmain one\nfeat two\nend\n", now);
+}
+
 test "a conflicted merge is resolved and continued" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

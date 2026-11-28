@@ -571,6 +571,45 @@ pub fn resolveConflict(
     };
 }
 
+/// The lines of `text` whose entry in `picks` is set, end to end, each with
+/// its newline: what a region's line picks put in its place. A last line
+/// without one gets one, so the line after the region stays a line.
+pub fn pickedLinesOf(gpa: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, picks: []const bool) error{OutOfMemory}!void {
+    var body = text;
+    if (std.mem.endsWith(u8, body, "\n")) body = body[0 .. body.len - 1];
+    if (body.len == 0 and text.len == 0) return;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    var i: usize = 0;
+    while (it.next()) |line| : (i += 1) {
+        if (i >= picks.len or !picks[i]) continue;
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+}
+
+/// A region answered line by line, as GitKraken's merge tool does: the
+/// picked lines of ours, then the picked lines of theirs, in their order.
+pub fn resolveWithLines(gpa: std.mem.Allocator, text: []const u8, conflict: Conflict, ours: []const bool, theirs: []const bool) error{OutOfMemory}![]u8 {
+    var mid: std.ArrayList(u8) = .empty;
+    defer mid.deinit(gpa);
+    try pickedLinesOf(gpa, &mid, conflict.ours, ours);
+    try pickedLinesOf(gpa, &mid, conflict.theirs, theirs);
+    return replaceRegion(gpa, text, conflict, &.{mid.items});
+}
+
+test "a region answered line by line keeps the picked lines, ours first" {
+    const text = "top\n<<<<<<< HEAD\na1\na2\na3\n=======\nb1\nb2\n>>>>>>> feat\nbottom\n";
+    const found = try parseConflicts(std.testing.allocator, text);
+    defer std.testing.allocator.free(found);
+    const out = try resolveWithLines(std.testing.allocator, text, found[0], &.{ true, false, true }, &.{ false, true });
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("top\na1\na3\nb2\nbottom\n", out);
+    // Nothing picked: the region goes, its lines with it.
+    const none = try resolveWithLines(std.testing.allocator, text, found[0], &.{}, &.{});
+    defer std.testing.allocator.free(none);
+    try std.testing.expectEqualStrings("top\nbottom\n", none);
+}
+
 /// What turned one text into another, kept to turn it back: the span that
 /// changed — between what the two share at the start and at the end — as it
 /// was before; and the text after, by its length and hash, to tell the

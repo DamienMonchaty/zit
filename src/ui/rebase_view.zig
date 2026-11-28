@@ -980,16 +980,30 @@ fn conflictOutput() void {
     var region: usize = 0;
     while (at < app.conflict_text.len and line_no < MAX_OUTPUT_LINES) {
         if (region < app.conflicts.len and at == app.conflicts[region].start) {
-            outputLine(@src(), line_no, null, region);
+            // Lines picked in it: shown where they will go, tinted until
+            // they are used — the result as it builds, GitKraken's way.
+            if (linePicksFor(app.conflicts[region])) |picks| {
+                const a = dvui.currentWindow().arena();
+                var mid: std.ArrayList(u8) = .empty;
+                git.pickedLinesOf(a, &mid, app.conflicts[region].ours, picks[0]) catch {};
+                git.pickedLinesOf(a, &mid, app.conflicts[region].theirs, picks[1]) catch {};
+                var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, mid.items, "\n"), '\n');
+                if (mid.items.len > 0) while (it.next()) |line| {
+                    outputLine(@src(), line_no, line, region, true);
+                    line_no += 1;
+                };
+            } else {
+                outputLine(@src(), line_no, null, region, false);
+                line_no += 1;
+            }
             at = app.conflicts[region].end;
             region += 1;
-            line_no += 1;
             continue;
         }
         const stop = if (region < app.conflicts.len) app.conflicts[region].start else app.conflict_text.len;
         const end = std.mem.indexOfScalarPos(u8, app.conflict_text, at, '\n') orelse app.conflict_text.len;
         const line_end = @min(end, stop);
-        outputLine(@src(), line_no, app.conflict_text[at..line_end], 0);
+        outputLine(@src(), line_no, app.conflict_text[at..line_end], 0, false);
         line_no += 1;
         at = if (line_end == end) end + 1 else line_end;
     }
@@ -1003,13 +1017,14 @@ fn conflictOutput() void {
 }
 
 /// One line of the output, or — with no text — the marker for an unanswered
-/// region.
-fn outputLine(src: std.builtin.SourceLocation, n: usize, text: ?[]const u8, region: usize) void {
+/// region. `preview`: a line picked in a region, not used yet.
+fn outputLine(src: std.builtin.SourceLocation, n: usize, text: ?[]const u8, region: usize, preview: bool) void {
     var row = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = n,
+        .tag = if (preview and n < 1000) dialog_views.frameTag("output_preview", text orelse "") else null,
         .expand = .horizontal,
-        .background = text == null,
-        .color_fill = .{ .color = style.get().yellow.lerp(style.background(), 0.85) },
+        .background = text == null or preview,
+        .color_fill = .{ .color = if (preview) style.accentDim() else style.get().yellow.lerp(style.background(), 0.85) },
         .padding = .{ .x = style.space.md, .w = style.space.md },
     });
     defer row.deinit();
@@ -1182,10 +1197,20 @@ fn conflictBlock(src: std.builtin.SourceLocation, region: git.Conflict, index: u
         if (keyedLink(@src(), if (focused) "1" else "", keepCaption(&ours_buf, names.ours), style.success())) github_actions.requestResolve(index, .ours);
         if (keyedLink(@src(), if (focused) "2" else "", keepCaption(&theirs_buf, names.theirs), style.get().blue)) github_actions.requestResolve(index, .theirs);
         if (keyedLink(@src(), if (focused) "3" else "", "Keep both", style.textMuted())) github_actions.requestResolve(index, .both);
+        // Lines picked in its sides, GitKraken's way: those, and only those.
+        if (linePicksFor(region)) |picks| {
+            var n: usize = 0;
+            for (picks) |side| for (side) |p| {
+                n += @intFromBool(p);
+            };
+            var use_buf: [48]u8 = undefined;
+            const caption = if (n == 0) "Use none of the lines" else std.fmt.bufPrint(&use_buf, "Use the {d} line{s} picked", .{ n, window_chrome.plural(n) }) catch "Use the lines picked";
+            if (dialog_views.linkButtonTagged(@src(), caption, style.accent(), "conflict:use_lines")) github_actions.requestResolveLines(index);
+        }
     }
 
     if (region.has_base) {
-        conflictSide(@src(), 0, "base — before either side changed it", region.base, style.rowHover());
+        conflictSide(@src(), 0, "base — before either side changed it", region.base, style.rowHover(), null);
     }
 
     {
@@ -1198,8 +1223,8 @@ fn conflictBlock(src: std.builtin.SourceLocation, region: git.Conflict, index: u
         const names = sideNames();
         var ours_buf: [160]u8 = undefined;
         var theirs_buf: [160]u8 = undefined;
-        conflictSide(@src(), 1, std.fmt.bufPrint(&ours_buf, "{s} — {s}", .{ names.ours, names.ours_role }) catch "ours", region.ours, style.diffAddedFill());
-        conflictSide(@src(), 2, std.fmt.bufPrint(&theirs_buf, "{s} — {s}", .{ names.theirs, names.theirs_role }) catch "theirs", region.theirs, style.get().blue.lerp(style.background(), 0.86));
+        conflictSide(@src(), 1, std.fmt.bufPrint(&ours_buf, "{s} — {s}", .{ names.ours, names.ours_role }) catch "ours", region.ours, style.diffAddedFill(), .{ .region = region, .side = 0 });
+        conflictSide(@src(), 2, std.fmt.bufPrint(&theirs_buf, "{s} — {s}", .{ names.theirs, names.theirs_role }) catch "theirs", region.theirs, style.get().blue.lerp(style.background(), 0.86), .{ .region = region, .side = 1 });
     }
 
     // A click anywhere in it — past the buttons, which take theirs first —
@@ -1270,6 +1295,63 @@ fn keyedLink(src: std.builtin.SourceLocation, key: []const u8, caption: []const 
     return bw.clicked();
 }
 
+/// The lines picked in one region's two sides, GitKraken's way of
+/// answering a conflict: kept for one region at a time, the one known by
+/// what its sides hold — a region re-read the same keeps them, any other
+/// change of the file lets them go.
+var line_picks: [2]std.ArrayList(bool) = .{ .empty, .empty };
+var line_picks_key: ?u64 = null;
+
+fn regionKey(region: git.Conflict) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(region.ours);
+    h.update("\x00");
+    h.update(region.theirs);
+    return h.final();
+}
+
+fn lineCount(text: []const u8) usize {
+    if (text.len == 0) return 0;
+    const body = if (std.mem.endsWith(u8, text, "\n")) text[0 .. text.len - 1] else text;
+    return std.mem.count(u8, body, "\n") + 1;
+}
+
+/// The picks for `region`, ours then theirs; null when none were made in it.
+pub fn linePicksFor(region: git.Conflict) ?[2][]const bool {
+    if (line_picks_key != regionKey(region)) return null;
+    return .{ line_picks[0].items, line_picks[1].items };
+}
+
+fn isLinePicked(region: git.Conflict, side: u1, line: usize) bool {
+    const picks = linePicksFor(region) orelse return false;
+    return line < picks[side].len and picks[side][line];
+}
+
+pub fn toggleLinePick(region: git.Conflict, side: u1, line: usize) void {
+    const key = regionKey(region);
+    if (line_picks_key != key) {
+        const counts = [2]usize{ lineCount(region.ours), lineCount(region.theirs) };
+        for (&line_picks, counts) |*list, n| {
+            list.resize(app.gpa, n) catch return;
+            @memset(list.items, false);
+        }
+        line_picks_key = key;
+    }
+    if (line >= line_picks[side].items.len) return;
+    line_picks[side].items[line] = !line_picks[side].items[line];
+}
+
+pub fn clearLinePicks() void {
+    for (&line_picks) |*list| list.clearRetainingCapacity();
+    line_picks_key = null;
+}
+
+pub fn freeLinePicks() void {
+    for (&line_picks) |*list| list.deinit(app.gpa);
+    line_picks = .{ .empty, .empty };
+    line_picks_key = null;
+}
+
 pub fn takeFile(side: git.ConflictSide) void {
     if (repo_io.action != .none) return;
     repo_io.action_side = side;
@@ -1296,6 +1378,8 @@ fn conflictSide(
     caption: []const u8,
     text: []const u8,
     fill: dvui.Color,
+    /// Its lines pickable one by one: which region, which of its sides.
+    pick: ?struct { region: git.Conflict, side: u1 },
 ) void {
     var side = dvui.box(src, .{ .dir = .vertical }, .{
         .id_extra = id,
@@ -1339,14 +1423,48 @@ fn conflictSide(
     while (it.next()) |line| : (shown += 1) {
         if (shown >= app.MAX_CONFLICT_LINES) break;
         var tab_buf: [MAX_SHOWN_LINE]u8 = undefined;
-        dvui.label(@src(), "{s}", .{detab(&tab_buf, line)}, .{
+        const p = pick orelse {
+            dvui.label(@src(), "{s}", .{detab(&tab_buf, line)}, .{
+                .id_extra = shown,
+                .font = style.mono(),
+                .color_text = .{ .color = style.text() },
+                .expand = .horizontal,
+                .max_size_content = .width(0),
+                .padding = dvui.Rect.all(0),
+            });
+            continue;
+        };
+        // A box before each line, ticked once it is picked for the result.
+        const picked = isLinePicked(p.region, p.side, shown);
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = shown,
+            .tag = if (shown == 0) dialog_views.frameTag("conflict_line", if (p.side == 0) "ours" else "theirs") else null,
+            .expand = .horizontal,
+            .background = picked,
+            .color_fill = .{ .color = style.accentDim() },
+            .corners = dvui.CornerRect.all(3),
+        });
+        defer row.deinit();
+        var tick = dvui.box(@src(), .{}, .{
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = 10, .h = 10 },
+            .max_size_content = .size(.{ .w = 10, .h = 10 }),
+            .background = picked,
+            .color_fill = .{ .color = style.accent() },
+            .border = dvui.Rect.all(1),
+            .color_border = .{ .color = if (picked) style.accent() else style.textFaint() },
+            .corners = dvui.CornerRect.all(2),
+            .margin = .{ .w = style.space.sm },
+        });
+        tick.deinit();
+        dvui.label(@src(), "{s}", .{detab(&tab_buf, line)}, .{
             .font = style.mono(),
             .color_text = .{ .color = style.text() },
             .expand = .horizontal,
             .max_size_content = .width(0),
             .padding = dvui.Rect.all(0),
         });
+        if (dvui.clicked(row.data(), .{})) toggleLinePick(p.region, p.side, shown);
     }
 
     const total = std.mem.count(u8, body, "\n") + 1;
