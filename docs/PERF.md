@@ -578,6 +578,14 @@ Still open, from before: the author pictures of a new repository spread
 over its first minute. (The bounded topological order is done: see *Bench,
 2026-10-29: git/git*.)
 
+Tried, not kept (2026-11-28): a 250 ms pause before each picture's lookup,
+on the fetching thread. Not measured: on git/git with an empty cache, one
+run fetched 102 pictures over 40 s (12.2 % CPU, Zit alone — curl's own is
+not counted), the next ones none at all, with the pause and without — the
+lookups stop for the session at their first failure, and the hosts had
+started refusing after the first runs. Measure it on a network that answers,
+alternating builds, before trying again.
+
 **The features of 2026-11-28** (sidebar fill and icons, group drag, line
 picks across hunks, conflict line picks, multi-branch rebase, review
 comments, focus mode, SSH keys) measured on the 23-commit demo repository,
