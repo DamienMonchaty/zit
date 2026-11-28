@@ -2764,6 +2764,43 @@ fn answerConfirm() !void {
 
 // Each is one argv built from a prompt; only running it says the words are in
 // the right order.
+test "a stash renamed keeps its changes, under the new message, at the top" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "a.txt", .data = "first\n" });
+    try expectGit(dir, &.{ "stash", "push", "-m", "first" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "a.txt", .data = "second\n" });
+    try expectGit(dir, &.{ "stash", "push", "-m", "second" });
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+
+    // The older one, stash@{1}, renamed: pre-filled with what it said.
+    const first = app.history.?.stashes[1];
+    var hex: [41]u8 = undefined;
+    github_actions.askNameWith(.rename_stash, git.oidHex(first.id, &hex), first.message);
+    try std.testing.expect(std.mem.indexOf(u8, app.prompt_text.items, "first") != null);
+    try answerPrompt("the first try");
+    try std.testing.expectEqual(@as(?[]u8, null), tab_strip.command_error);
+    repo_io.reloadHistory();
+    const stashes = app.history.?.stashes;
+    try std.testing.expectEqual(@as(usize, 2), stashes.len);
+    try std.testing.expectEqualStrings("the first try", stashes[0].message);
+    try std.testing.expect(git.oidEql(stashes[0].id, first.id));
+    try std.testing.expect(std.mem.indexOf(u8, stashes[1].message, "second") != null);
+}
+
 test "renames, a named stash and a forced delete go through git" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

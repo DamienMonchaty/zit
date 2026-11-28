@@ -1233,6 +1233,7 @@ pub fn runPrompt() void {
         },
         .rename_branch => gitDo(&.{ "branch", "-m", p.arg, name }),
         .stash => startLocal("Stashing", &.{ "stash", "push", "-u", "-m", name }, .local),
+        .rename_stash => renameStash(p.arg, name),
         .rename_remote => gitDo(&.{ "remote", "rename", p.arg, name }),
         .remote_url => gitDo(&.{ "remote", "set-url", p.arg, name }),
         .add_worktree => {
@@ -1260,6 +1261,23 @@ pub fn runPrompt() void {
     }
 
     if (tab_strip.command_error == null) clearPrompt();
+}
+
+/// A stash's message changed. Git has no rename: the same commit is stored
+/// again under the new message, then the old entry dropped — in that order,
+/// so a failure leaves the stash twice rather than not at all. The renamed
+/// one is at the top of the list, as any stash just stored.
+fn renameStash(hex: []const u8, message: []const u8) void {
+    const r = app.repo orelse return;
+    const id = git.oidFromHex(hex) orelse return setCommandError("That stash is gone already.");
+    if (r.stashIndex(id) == null) return setCommandError("That stash is gone already.");
+    gitDo(&.{ "stash", "store", "-m", message, hex });
+    if (tab_strip.command_error != null) return;
+    // Looked up again: the store pushed every entry down one.
+    const index = (app.repo orelse return).stashIndexAfter(id, 0) orelse return;
+    var ref_buf: [32]u8 = undefined;
+    const ref = std.fmt.bufPrint(&ref_buf, "stash@{{{d}}}", .{index}) catch unreachable;
+    gitDo(&.{ "stash", "drop", "-q", ref });
 }
 
 /// Throw away working-tree changes. Untracked files need `clean`; tracked ones

@@ -2195,13 +2195,21 @@ pub const Repo = struct {
         _ = c.git_stash_foreach(self.ptr, findStash, &find);
         return find.at;
     }
+
+    /// As `stashIndex`, past entry `after`: the same commit stored twice —
+    /// a stash renamed — has the older entry further down.
+    pub fn stashIndexAfter(self: Repo, id: Oid, after: usize) ?usize {
+        var find: StashFind = .{ .id = id, .from = after + 1 };
+        _ = c.git_stash_foreach(self.ptr, findStash, &find);
+        return find.at;
+    }
 };
 
-const StashFind = struct { id: Oid, at: ?usize = null };
+const StashFind = struct { id: Oid, from: usize = 0, at: ?usize = null };
 
 fn findStash(index: usize, _: [*c]const u8, stash_id: [*c]const c.git_oid, payload: ?*anyopaque) callconv(.c) c_int {
     const find: *StashFind = @ptrCast(@alignCast(payload.?));
-    if (!oidEql(stash_id.*, find.id)) return 0;
+    if (index < find.from or !oidEql(stash_id.*, find.id)) return 0;
     find.at = index;
     // Non-zero stops the walk.
     return 1;

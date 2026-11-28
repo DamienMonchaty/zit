@@ -373,6 +373,8 @@ pub const Prompt = struct {
         /// "path branch": an existing branch is checked out there, a new name
         /// is created from HEAD.
         add_worktree,
+        /// `arg` is the stash's commit, in hex.
+        rename_stash,
     };
 
     pub fn caption(kind: Kind) []const u8 {
@@ -387,6 +389,7 @@ pub const Prompt = struct {
             .rename_remote => "Rename remote",
             .remote_url => "New URL",
             .add_worktree => "Add worktree",
+            .rename_stash => "Rename stash",
         };
     }
 
@@ -400,6 +403,7 @@ pub const Prompt = struct {
             .rename_remote => "remote name",
             .remote_url => "url",
             .add_worktree => "/where/to/put/it branch",
+            .rename_stash => "what this stash is",
         };
     }
 
@@ -408,7 +412,7 @@ pub const Prompt = struct {
         return switch (kind) {
             .new_branch, .rename_branch, .new_tag, .rename_remote, .new_group, .rename_group => "Name",
             .add_remote => "Name and URL",
-            .stash => "Message",
+            .stash, .rename_stash => "Message",
             .remote_url => "URL",
             .add_worktree => "Folder and branch",
         };
@@ -420,7 +424,7 @@ pub const Prompt = struct {
             .new_tag => dvui.entypo.tag,
             .add_remote => dvui.entypo.cloud,
             .new_group => dvui.entypo.plus,
-            .rename_branch, .rename_remote, .rename_group => dvui.entypo.pencil,
+            .rename_branch, .rename_remote, .rename_group, .rename_stash => dvui.entypo.pencil,
             .stash => dvui.entypo.archive,
             .remote_url => dvui.entypo.link,
             .add_worktree => dvui.entypo.folder,
@@ -437,6 +441,7 @@ pub const Prompt = struct {
             .add_remote => "A name, a space, then its URL",
             .rename_branch, .rename_remote, .remote_url => arg,
             .stash => "Every change, set aside under this name",
+            .rename_stash => "Its changes stay as they are; it goes to the top of the list",
             .add_worktree => "A folder, a space, then the branch to check out there",
             .new_group, .rename_group => "",
         };
@@ -445,7 +450,7 @@ pub const Prompt = struct {
     /// The button that answers the dialog.
     pub fn verb(kind: Kind) []const u8 {
         return switch (kind) {
-            .rename_branch, .rename_remote, .rename_group => "Rename",
+            .rename_branch, .rename_remote, .rename_group, .rename_stash => "Rename",
             .stash => "Stash",
             .remote_url => "Save",
             .add_remote, .add_worktree => "Add",

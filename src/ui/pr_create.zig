@@ -861,6 +861,11 @@ pub fn stashMenu(entry: git.Stash, id: usize, rect: dvui.Rect.Physical, open_at:
         fw.close();
         app.selectCommit(entry.id);
     }
+    if (graph_view.menuIcon(@src(), dvui.entypo.pencil, "Rename…", false)) {
+        fw.close();
+        var hex: [41]u8 = undefined;
+        github_actions.askNameWith(.rename_stash, git.oidHex(entry.id, &hex), entry.message);
+    }
     graph_view.menuSeparator(1);
     if (graph_view.menuIcon(@src(), dvui.entypo.trash, "Delete this stash…", true)) {
         fw.close();
