@@ -671,6 +671,10 @@ pub fn refMenu(
             fw.close();
             repo_io.request(&.{ "rebase", refArg(&ref_buf, ref.name, ref.kind) });
         }
+        if (!github_connect.midOperation() and ref.kind != .tag and menuIcon(@src(), dvui.entypo.flow_cascade, "Rebase several branches onto this…", false)) {
+            fw.close();
+            rebase_view.openMultiRebase(refArg(&ref_buf, ref.name, ref.kind), ref.name);
+        }
     }
 
     menuSeparator(2);

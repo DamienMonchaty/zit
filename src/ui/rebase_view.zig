@@ -1991,3 +1991,109 @@ pub fn askDiscardHunk(file: git.FileDiff, hunk: u32) void {
     defer app.gpa.free(patch);
     github_actions.ask(.discard_hunk, patch);
 }
+
+// === Rebasing several branches at once ===
+
+/// What they go onto: as git is to be given it, and as it is shown.
+var multi_onto: std.ArrayList(u8) = .empty;
+var multi_onto_name: std.ArrayList(u8) = .empty;
+/// The local branches ticked, by name, owned.
+var multi_picked: std.ArrayList([]u8) = .empty;
+pub var multi_open = false;
+var multi_rect: dvui.Rect = .{};
+
+pub fn openMultiRebase(onto_arg: []const u8, onto_name: []const u8) void {
+    clearMultiPicked();
+    multi_onto.clearRetainingCapacity();
+    multi_onto.appendSlice(app.gpa, onto_arg) catch return;
+    multi_onto_name.clearRetainingCapacity();
+    multi_onto_name.appendSlice(app.gpa, onto_name) catch return;
+    multi_rect = .{};
+    multi_open = true;
+}
+
+fn clearMultiPicked() void {
+    for (multi_picked.items) |n| app.gpa.free(n);
+    multi_picked.clearRetainingCapacity();
+}
+
+pub fn freeMultiRebase() void {
+    clearMultiPicked();
+    multi_picked.deinit(app.gpa);
+    multi_onto.deinit(app.gpa);
+    multi_onto_name.deinit(app.gpa);
+    multi_picked = .empty;
+    multi_onto = .empty;
+    multi_onto_name = .empty;
+}
+
+fn multiPickedAt(name: []const u8) ?usize {
+    for (multi_picked.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return null;
+}
+
+pub fn toggleMultiPick(name: []const u8) void {
+    if (multiPickedAt(name)) |i| {
+        app.gpa.free(multi_picked.orderedRemove(i));
+        return;
+    }
+    const owned = app.gpa.dupe(u8, name) catch return;
+    multi_picked.append(app.gpa, owned) catch app.gpa.free(owned);
+}
+
+/// Each branch ticked rebased onto the one picked, one after the other, as
+/// a queue of git's own: `git rebase <onto> <branch>` checks the branch out
+/// and replays it. The first conflict stops the queue there — resolved and
+/// continued, that branch is done; the ones after it are left as they were.
+/// The branch that was checked out is checked out again at the end.
+pub fn startMultiRebase() void {
+    if (multi_picked.items.len == 0) return;
+    const h = app.history orelse return;
+    const back = h.head;
+    repo_io.requestNetwork("Rebasing", &.{ "rebase", multi_onto.items, multi_picked.items[0] });
+    if (repo_io.action != .network) return;
+    for (multi_picked.items[1..]) |name| github_actions.queueStep("Rebasing", &.{ "rebase", multi_onto.items, name });
+    if (back) |name| github_actions.queueStep("Checking out", &.{ "switch", name });
+    multi_open = false;
+}
+
+pub fn multiRebaseDialog() void {
+    if (!multi_open) return;
+    const h = app.history orelse {
+        multi_open = false;
+        return;
+    };
+    const win = dvui.windowRect();
+    var fw = dialog_views.modalWindow(@src(), &multi_rect, &multi_open, style.surface(), 440, dvui.Rect.all(0));
+    defer fw.deinit();
+    dialog_views.centerModal(fw.data(), win, null);
+
+    var title_buf: [200]u8 = undefined;
+    var fit: [MAX_SHOWN_LINE]u8 = undefined;
+    const title = std.fmt.bufPrint(&title_buf, "Rebase onto {s}", .{graph_view.fitText(&fit, multi_onto_name.items, style.title(), 260)}) catch "Rebase";
+    identity_view.dialogHeader(@src(), dvui.entypo.flow_cascade, title, "Each branch ticked, one after the other. A conflict stops there", &multi_open);
+
+    var body = identity_view.dialogBody(@src(), null);
+    var listed: usize = 0;
+    for (h.refs, 0..) |ref, i| {
+        if (ref.kind != .local or std.mem.eql(u8, ref.name, multi_onto_name.items)) continue;
+        listed += 1;
+        var on = multiPickedAt(ref.name) != null;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = false, .margin = .{ .h = 2 } });
+        defer row.deinit();
+        if (dvui.checkbox(@src(), &on, null, .{ .tag = dialog_views.frameTag("multi_rebase", ref.name), .gravity_y = 0.5, .margin = .{ .w = style.space.sm } })) toggleMultiPick(ref.name);
+        dvui.label(@src(), "{s}", .{ref.name}, .{ .font = if (ref.head) style.smallBold() else style.small(), .color_text = .{ .color = style.text() }, .gravity_y = 0.5, .expand = .horizontal, .max_size_content = .width(0), .padding = dvui.Rect.all(0) });
+    }
+    if (listed == 0) dvui.label(@src(), "No other local branch.", .{}, .{ .font = style.small(), .color_text = .{ .color = style.textFaint() }, .padding = dvui.Rect.all(0) });
+    body.deinit();
+
+    var foot = identity_view.dialogFooter(@src());
+    defer foot.deinit();
+    _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+    if (dialog_views.dialogButton(@src(), "Cancel", false)) multi_open = false;
+    var go_buf: [48]u8 = undefined;
+    const n = multi_picked.items.len;
+    const go = if (n == 0) "Rebase" else std.fmt.bufPrint(&go_buf, "Rebase {d} branch{s}", .{ n, if (n == 1) "" else "es" }) catch "Rebase";
+    if (dialog_views.dialogButton(@src(), go, true) and n > 0) startMultiRebase();
+    if (dialog_views.escapePressed()) multi_open = false;
+}

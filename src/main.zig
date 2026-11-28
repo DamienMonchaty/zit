@@ -1136,6 +1136,7 @@ fn appDeinit(win: *dvui.Window) void {
     graph_view.drag_source.deinit(gpa);
     picked_lines.deinit(gpa);
     rebase_view.freeLinePicks();
+    rebase_view.freeMultiRebase();
     pr_list.pr_comment.deinit(gpa);
     pr_editor.clearPrEdit();
     pr_create.clearPrCreate();
@@ -1358,6 +1359,7 @@ pub fn appFrame() !dvui.App.Result {
     identity_view.keysDialog();
     pr_editor.prEditDialog();
     pr_create.prCreateDialog();
+    rebase_view.multiRebaseDialog();
     home_page.featuresDialog();
     graph_view.dragGhost();
     dialog_views.forgetDialog();

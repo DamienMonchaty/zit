@@ -334,6 +334,8 @@ fn resetUiGlobals() void {
     dialog_views.repo_dialog = .none;
     app.picked_lines.deinit(app.gpa);
     rebase_view.freeLinePicks();
+    rebase_view.freeMultiRebase();
+    rebase_view.multi_open = false;
     app.picked_lines = .empty;
     pr_list.pr_comment.deinit(app.gpa);
     pr_editor.clearPrEdit();
@@ -2099,6 +2101,57 @@ fn pumpJobFrame() !void {
 // Nothing about the threading is checked by the compiler: a job that never
 // completes, or one whose result is never folded in, looks exactly like one
 // that worked until you notice the refs did not move.
+test "several branches rebased onto one at once, and back to the branch checked out" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    for ([_][]const u8{ "one", "two" }) |name| {
+        try expectGit(dir, &.{ "switch", "-q", "-c", name, "main" });
+        try tmp.dir.writeFile(app.app_io, .{ .sub_path = name, .data = "x\n" });
+        try expectGit(dir, &.{ "add", "-A" });
+        try expectGit(dir, &.{ "commit", "-qm", name });
+    }
+    try expectGit(dir, &.{ "switch", "-q", "main" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "b.txt", .data = "b\n" });
+    try expectGit(dir, &.{ "add", "-A" });
+    try expectGit(dir, &.{ "commit", "-qm", "main moved" });
+    try expectGit(dir, &.{ "switch", "-q", "two" });
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+
+    rebase_view.openMultiRebase("main", "main");
+    try dvui.testing.settle(frameArrowCursor);
+    try clickAt(try tagCenter("multi_rebase:one"));
+    try clickAt(try tagCenter("multi_rebase:two"));
+    try clickAt(try tagCenter("dialog:Rebase 2 branches"));
+    for (0..4) |_| {
+        try pumpJob();
+        _ = repo_io.runAction();
+    }
+    try std.testing.expectEqual(@as(?[]u8, null), tab_strip.command_error);
+
+    // Both on top of main now, and two checked out again.
+    for ([_][]const u8{ "one", "two" }) |name| {
+        try expectGit(dir, &.{ "merge-base", "--is-ancestor", "main", name });
+    }
+    const head = try run.capture(app.gpa, app.app_io, dir, &.{ "git", "branch", "--show-current" });
+    defer app.gpa.free(head.out);
+    try std.testing.expectEqualStrings("two", head.out);
+}
+
 test "a networked command runs off the UI thread and folds its result in" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

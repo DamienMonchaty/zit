@@ -330,7 +330,7 @@ fn hasTrackedChanges(w: git.Work) bool {
 const JobStep = struct { label: []const u8, argv: [][]u8 };
 pub var job_steps: std.ArrayList(JobStep) = .empty;
 
-fn queueStep(label: []const u8, args: []const []const u8) void {
+pub fn queueStep(label: []const u8, args: []const []const u8) void {
     // Only behind a job that was queued.
     if (repo_io.action != .network) return clearJobSteps();
     const argv = app.gpa.alloc([]u8, args.len) catch return clearJobSteps();
