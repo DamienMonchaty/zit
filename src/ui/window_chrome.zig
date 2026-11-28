@@ -676,6 +676,9 @@ pub fn tabList() void {
     if (!std.meta.eql(github_connect.tab_drop_over, github_connect.tab_drop_seen)) dvui.refresh(null, @src(), null);
     github_connect.tab_drop_over = github_connect.tab_drop_seen;
     github_connect.tab_drop_seen = null;
+    if (github_connect.group_drop_over != github_connect.group_drop_seen) dvui.refresh(null, @src(), null);
+    github_connect.group_drop_over = github_connect.group_drop_seen;
+    github_connect.group_drop_seen = null;
 }
 
 /// The run a group's underline covers, in physical pixels, and the active

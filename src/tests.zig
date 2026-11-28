@@ -2403,6 +2403,68 @@ test "closing a tab falls onto its neighbour, and closing the last leaves nothin
     try std.testing.expect(app.repo == null);
 }
 
+test "a group dragged by its label onto another's takes its place, tabs and all" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try useTestConfig(root);
+
+    try git.init();
+    defer git.shutdown();
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+
+    tab_strip.loadWorkspace();
+    var bufs: [3][std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "a", "b", "c" }, 0..) |name, i| {
+        try expectGit(root, &.{ "init", "-q", "-b", "main", name });
+        tab_strip.openAndRemember(try std.fmt.bufPrint(&bufs[i], "{s}/{s}", .{ root, name }));
+    }
+    // c in no group, then b in Two, then a in One.
+    tab_strip.groupTab("One", 0, 0);
+    tab_strip.groupTab("Two", 0, 0);
+    try std.testing.expectEqualStrings("Two", tab_strip.groups.items[1].name);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[2].name);
+
+    // The model: back and forth, the tab shown kept shown.
+    try std.testing.expectEqualStrings("c", app.repo_name);
+    tab_strip.moveGroup(2, 1);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[1].name);
+    try std.testing.expectEqualStrings("a", git.repoName(tab_strip.groups.items[1].tabs.items[0].path));
+    tab_strip.moveGroup(1, 2);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[2].name);
+    try std.testing.expectEqualStrings("c", git.repoName(tab_strip.groups.items[tab_strip.active_group].tabs.items[tab_strip.active_tab].path));
+
+    // And by the mouse: One's label dragged onto Two's.
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    try dvui.testing.settle(frameArrowCursor);
+    const from = (try tagRect("group:One")).center();
+    const to = (try tagRect("group:Two")).center();
+    const cw = dvui.currentWindow();
+    _ = try cw.addEventMouseMotion(.{ .pt = from });
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrowCursor);
+    for (1..9) |i| {
+        const f = @as(f32, @floatFromInt(i)) / 8;
+        _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = from.x + (to.x - from.x) * f, .y = from.y } });
+        _ = try dvui.testing.step(frameArrowCursor);
+    }
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[1].name);
+    try std.testing.expectEqualStrings("Two", tab_strip.groups.items[2].name);
+    // A drag is no click: neither label folded.
+    try std.testing.expect(!tab_strip.groups.items[1].collapsed and !tab_strip.groups.items[2].collapsed);
+}
+
 test "a tab dragged onto another takes its place, and the one shown stays shown" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

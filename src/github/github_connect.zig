@@ -199,7 +199,7 @@ pub fn connectDialog() void {
 /// name — and how many tabs, folded. A click folds or unfolds it; a
 /// right-click offers the rest.
 pub fn groupChip(g: usize, group: tab_strip.TabGroup, hue: dvui.Color) dvui.Rect.Physical {
-    const lit = if (tab_drop_over) |o| o[0] == g and o[1] == std.math.maxInt(usize) else false;
+    const lit = if (tab_drop_over) |o| o[0] == g and o[1] == std.math.maxInt(usize) else (group_drop_over == g);
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{
         .id_extra = g,
@@ -213,7 +213,9 @@ pub fn groupChip(g: usize, group: tab_strip.TabGroup, hue: dvui.Color) dvui.Rect
         .padding = dvui.Rect.all(style.space.sm),
     });
     groupDrop(bw.data(), g);
+    groupReorderDrop(bw.data(), g);
     bw.processEvents();
+    groupDragStart(bw.data(), g);
     bw.drawBackground();
     {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .background = false, .gravity_y = 0.5 });
@@ -708,6 +710,77 @@ fn groupDrop(wd: *dvui.WidgetData, g: usize) void {
             github_actions.requestTab(.{ .tab_to = .{ tab_drag[0], tab_drag[1], g } });
         }
     }
+}
+
+pub const GROUP_DRAG_NAME = "zit-group";
+/// The group being dragged by its label.
+pub var group_drag: usize = 0;
+/// The label a group's drag was over last frame, lit this one.
+pub var group_drop_over: ?usize = null;
+pub var group_drop_seen: ?usize = null;
+
+/// A press on a group's label may be the start of a drag, as on a tab.
+fn groupDragStart(wd: *dvui.WidgetData, g: usize) void {
+    if (!dvui.captured(wd.id)) return;
+    const rect = wd.borderRectScale().r;
+    for (dvui.events()) |*e| {
+        if (e.evt != .mouse) continue;
+        const me = e.evt.mouse;
+        if (me.action == .press and me.button.pointer() and rect.contains(me.p)) {
+            dvui.dragPreStart(me.button, me.p, .{ .name = GROUP_DRAG_NAME });
+            group_drag = g;
+        } else if (me.action == .motion) {
+            if (dvui.dragging(me, GROUP_DRAG_NAME) != null) {
+                dvui.captureMouse(null, e.num);
+                return;
+            }
+        }
+    }
+}
+
+/// A group dragged onto this one's label takes its place, tabs and all.
+fn groupReorderDrop(wd: *dvui.WidgetData, g: usize) void {
+    if (!dvui.dragName(GROUP_DRAG_NAME) or group_drag == g) return;
+    const rect = wd.borderRectScale().r;
+    for (dvui.events()) |*e| {
+        if (e.evt != .mouse) continue;
+        if (!dvui.eventMatch(e, .{ .id = wd.id, .r = rect, .drag_name = GROUP_DRAG_NAME })) continue;
+        const me = e.evt.mouse;
+        if (me.action == .position) group_drop_seen = g;
+        if (me.action == .release and me.button.pointer()) {
+            e.handle(@src(), wd);
+            dvui.dragEnd(me.button);
+            github_actions.requestTab(.{ .group_at = .{ group_drag, g } });
+        }
+    }
+}
+
+/// The group on the move, under the cursor: its dot and name.
+pub fn groupGhost() void {
+    if (group_drag >= tab_strip.groups.items.len) return;
+    const group = tab_strip.groups.items[group_drag];
+    const hue = tab_strip.groupColor(group.color);
+    const label = tab_strip.groupLabel(group);
+    const scale = dvui.windowNaturalScale();
+    const at = dvui.currentWindow().mouse_pt;
+    const text = style.smallBold().textSize(label);
+    var fw: dvui.FloatingWidget = undefined;
+    fw.init(@src(), .{ .mouse_events = false }, .{
+        .rect = .{ .x = at.x / scale + 14, .y = at.y / scale + 10, .w = 12 + (if (label.len > 0) text.w + style.space.sm else 0) + 2 * style.space.md + 4, .h = @max(text.h, 12) + 12 },
+        .background = true,
+        .color_fill = .{ .color = style.surface() },
+        .border = dvui.Rect.all(2),
+        .color_border = .{ .color = hue },
+        .corners = style.radius.tag,
+        .box_shadow = .{ .color = .black, .offset = .{ .x = 0, .y = 2 }, .fade = 8, .alpha = 0.25 },
+        .padding = .{ .x = style.space.md, .y = 4, .w = style.space.md, .h = 4 },
+    });
+    defer fw.deinit();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .background = false });
+    defer row.deinit();
+    var dot = dvui.box(@src(), .{}, .{ .background = true, .color_fill = .{ .color = hue }, .corners = dvui.CornerRect.all(6), .min_size_content = .{ .w = 12, .h = 12 }, .gravity_y = 0.5 });
+    dot.deinit();
+    if (label.len > 0) dvui.label(@src(), "{s}", .{label}, .{ .font = style.smallBold(), .color_text = .{ .color = hue }, .gravity_y = 0.5, .margin = .{ .x = style.space.sm }, .padding = dvui.Rect.all(0) });
 }
 
 /// A tab dragged onto this one moves to its place.

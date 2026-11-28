@@ -422,6 +422,7 @@ pub fn branchDragStart(wd: *dvui.WidgetData, ref: git.Ref) void {
 /// so the release lands on the row beneath it.
 pub fn dragGhost() void {
     if (dvui.dragName(github_connect.TAB_DRAG_NAME)) return github_connect.tabGhost();
+    if (dvui.dragName(github_connect.GROUP_DRAG_NAME)) return github_connect.groupGhost();
     if (!dvui.dragName(DRAG_NAME) or drag_source.items.len == 0) return;
     const scale = dvui.windowNaturalScale();
     const at = dvui.currentWindow().mouse_pt;

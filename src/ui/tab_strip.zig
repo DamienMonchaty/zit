@@ -695,6 +695,28 @@ pub fn moveTabTo(from: usize, t: usize, to: usize, at: usize) void {
     saveWorkspace();
 }
 
+/// Group `from`, its tabs with it, into group `to`'s place, as a tab takes
+/// the place of the one it is dropped on: after it going right, before it
+/// going left. Within one workspace; the tab you are looking at stays the
+/// one you are looking at.
+pub fn moveGroup(from: usize, to: usize) void {
+    if (from >= groups.items.len or to >= groups.items.len or from == to) return;
+    if (groups.items[from].ws != groups.items[to].ws) return;
+    const moved = groups.orderedRemove(from);
+    groups.insert(app.gpa, to, moved) catch {
+        groups.insert(app.gpa, from, moved) catch {};
+        return;
+    };
+    if (active_group == from) {
+        active_group = to;
+    } else if (from < active_group and active_group <= to) {
+        active_group -= 1;
+    } else if (to <= active_group and active_group < from) {
+        active_group += 1;
+    }
+    saveWorkspace();
+}
+
 /// Tab `t` of group `g` to the end of its workspace's strip, in no group:
 /// into the ungrouped run there, or a new one.
 pub fn tabToEnd(g: usize, t: usize) void {

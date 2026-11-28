@@ -664,6 +664,8 @@ pub const TabAction = union(enum) {
     tab_at: [4]usize,
     /// A tab let go past the last one: out of its group, at the end.
     tab_end: [2]usize,
+    /// A group dragged onto another's label: from, to.
+    group_at: [2]usize,
     /// A repository picked out of the menu of known ones, owned — the list it
     /// came from is about to be rebuilt underneath it.
     open: []u8,
