@@ -15,6 +15,7 @@ const repo_io = @import("../core/repo_io.zig");
 const github_connect = @import("github_connect.zig");
 const pr_list = @import("../ui/pr_list.zig");
 const pr_create = @import("../ui/pr_create.zig");
+const pr_editor = @import("../ui/pr_editor.zig");
 const app = @import("../main.zig");
 
 // === GitHub, acted on ===
@@ -48,6 +49,8 @@ const ApiThen = enum {
     /// Empty the review box: what it held went out.
     clear_comment,
     clear_reply,
+    /// A review written in the diff went out: its comments with it.
+    clear_review,
     /// A request was created: ask its reviewers, from `api_reviewers`.
     ask_reviewers,
 };
@@ -162,6 +165,10 @@ pub fn collectApi() void {
     switch (api_then) {
         .none => {},
         .clear_comment => pr_list.pr_comment.clearRetainingCapacity(),
+        .clear_review => {
+            pr_editor.clearReview();
+            if (pr_list.pr_selected) |n| pr.loadDetail(app.repo_path.items, n);
+        },
         .clear_reply => {
             pr_list.pr_reply.clearRetainingCapacity();
             pr_list.pr_reply_id.clearRetainingCapacity();

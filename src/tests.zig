@@ -336,6 +336,7 @@ fn resetUiGlobals() void {
     rebase_view.freeLinePicks();
     rebase_view.freeMultiRebase();
     rebase_view.multi_open = false;
+    pr_editor.freeReview();
     app.picked_lines = .empty;
     pr_list.pr_comment.deinit(app.gpa);
     pr_editor.clearPrEdit();
@@ -2101,6 +2102,61 @@ fn pumpJobFrame() !void {
 // Nothing about the threading is checked by the compiler: a job that never
 // completes, or one whose result is never folded in, looks exactly like one
 // that worked until you notice the refs did not move.
+test "a request's changes take comments on their lines, kept for one review" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "one\n");
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "a.txt", .data = "one\ntwo\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "two" });
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+
+    const h = app.history.?;
+    app.startCompare(h.commits[1].id, h.commits[0].id, "main~1", "main");
+    try dvui.testing.settle(frameArrowCursor);
+    // Any comparison but a request's: nothing to review.
+    try expectNoTag("review_bar");
+    pr_editor.review_pr = 7;
+    try dvui.testing.settle(frameArrowCursor);
+    _ = try tagRect("review_bar");
+
+    // "two", added: a comment on its new line, 2 — once the file is open.
+    try app.selected_path.appendSlice(app.gpa, "a.txt");
+    app.diff_stale = true;
+    try dvui.testing.settle(frameArrowCursor);
+    const file = app.diff.?.files[0];
+    for (file.lines) |l| if (l.kind == .addition) pr_editor.startComment(file.path, l);
+    try dvui.testing.settle(frameArrowCursor);
+    try clickAt(try tagCenter("review:draft"));
+    try typeText("why two?");
+    try clickAt(try tagCenter("review:add"));
+    try std.testing.expectEqual(@as(usize, 1), pr_editor.review_pending.items.len);
+    try std.testing.expectEqual(@as(u32, 2), pr_editor.review_pending.items[0].line);
+    try std.testing.expect(!pr_editor.review_pending.items[0].left);
+    try std.testing.expectEqualStrings("why two?", pr_editor.review_pending.items[0].body);
+
+    // Signed out here: the review says so rather than vanish.
+    try clickAt(try tagCenter("review:comment"));
+    try std.testing.expect(tab_strip.command_error != null);
+    try std.testing.expectEqual(@as(usize, 1), pr_editor.review_pending.items.len);
+
+    // Another comparison: the review is not its.
+    app.startCompare(h.commits[1].id, h.commits[0].id, "x", "y");
+    try std.testing.expect(!pr_editor.reviewing());
+}
+
 test "several branches rebased onto one at once, and back to the branch checked out" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

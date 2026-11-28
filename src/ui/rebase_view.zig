@@ -19,6 +19,7 @@ const repo_io = @import("../core/repo_io.zig");
 const github_actions = @import("../github/github_actions.zig");
 const github_connect = @import("../github/github_connect.zig");
 const pr_create = @import("pr_create.zig");
+const pr_editor = @import("pr_editor.zig");
 const app = @import("../main.zig");
 
 // === An operation under way ===
@@ -1621,6 +1622,9 @@ pub fn diffLineRow(
     }
 
     if (pickable and dvui.clicked(box.data(), .{})) pickClick(file, line_index.?);
+    // A request's changes: a click writes a comment on the line.
+    const reviewing = side == null and pr_editor.reviewing();
+    if (reviewing and dvui.clicked(box.data(), .{})) pr_editor.startComment(file.path, line);
 
     // A changed line's edge in its colour, as VS Code and GitKraken mark
     // them: the change is seen down the left of the view without reading.
@@ -1633,6 +1637,7 @@ pub fn diffLineRow(
     lineNumber(@src(), line.old_no);
     lineNumber(@src(), line.new_no);
     codeLine(file, line_index orelse indexOfLine(file, line));
+    if (reviewing and pr_editor.hasPendingOn(file.path, line)) dvui.icon(@src(), "pending_mark", dvui.entypo.chat, .{ .fill_color = .{ .color = style.accent() } }, .{ .min_size_content = .{ .w = 11, .h = 11 }, .gravity_y = 0.5, .gravity_x = 1.0 });
 }
 
 /// Where `line` sits in its file's lines: rows of a file after the first

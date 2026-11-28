@@ -11,6 +11,7 @@ const dialog_views = @import("dialog_views.zig");
 const repo_settings = @import("repo_settings.zig");
 const repo_io = @import("../core/repo_io.zig");
 const github_actions = @import("../github/github_actions.zig");
+const pr_editor = @import("pr_editor.zig");
 const app = @import("../main.zig");
 
 // === Split diff ===
@@ -336,6 +337,7 @@ pub fn diffPanel() void {
         else => null,
     };
     if (side) |s| rebase_view.pickedBar(d.files[0], s);
+    if (pr_editor.reviewing()) pr_editor.reviewBar();
 
     // Taller with a larger editor text, never shorter.
     const rh = style.diff_row * @max(1, style.code_scale);

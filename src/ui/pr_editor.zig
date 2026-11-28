@@ -21,6 +21,7 @@ const github_connect = @import("../github/github_connect.zig");
 const pr_list = @import("pr_list.zig");
 const pr_conversation = @import("pr_conversation.zig");
 const pr_create = @import("pr_create.zig");
+const github = @import("../github/github.zig");
 const app = @import("../main.zig");
 
 // === Editing a request ===
@@ -605,6 +606,222 @@ fn openRequestChanges(d: pr.Detail) void {
     const from = r.mergeBase(base, head) orelse base;
     app.active_view = .graph;
     app.startCompare(from, head, d.base, d.head);
+    // Its lines can be commented on, as a review of this request.
+    if (review_pr != d.number) clearReview();
+    review_pr = d.number;
+}
+
+// === A review, written in the diff ===
+//
+// The VS Code extension's way: a click on a line of a request's changes
+// writes a comment on it; the comments wait here, marked on their lines,
+// and go out together as one review — a comment, an approval, or changes
+// asked for — in one call.
+
+/// The request whose changes the compare view shows: set by "Open the
+/// changes", cleared by any other comparison.
+pub var review_pr: ?u32 = null;
+
+pub const PendingComment = struct { path: []u8, line: u32, left: bool, body: []u8 };
+pub var review_pending: std.ArrayList(PendingComment) = .empty;
+/// The comment being written: on which line, and what it says so far.
+pub var review_draft_open = false;
+var review_draft_path: std.ArrayList(u8) = .empty;
+var review_draft_line: u32 = 0;
+var review_draft_left = false;
+pub var review_draft_text: std.ArrayList(u8) = .empty;
+/// The review's own words, over its comments.
+pub var review_body: std.ArrayList(u8) = .empty;
+
+pub fn reviewing() bool {
+    return review_pr != null and app.selection == .compare;
+}
+
+pub fn clearReview() void {
+    for (review_pending.items) |c| {
+        app.gpa.free(c.path);
+        app.gpa.free(c.body);
+    }
+    review_pending.clearRetainingCapacity();
+    review_draft_open = false;
+    review_draft_text.clearRetainingCapacity();
+    review_body.clearRetainingCapacity();
+}
+
+pub fn freeReview() void {
+    clearReview();
+    review_pending.deinit(app.gpa);
+    review_draft_path.deinit(app.gpa);
+    review_draft_text.deinit(app.gpa);
+    review_body.deinit(app.gpa);
+    review_pending = .empty;
+    review_draft_path = .empty;
+    review_draft_text = .empty;
+    review_body = .empty;
+    review_pr = null;
+}
+
+/// A line of the diff clicked while reviewing: a comment starts on it —
+/// the new side's line for an added or unchanged one, the old side's for
+/// one taken away, as GitHub numbers them.
+pub fn startComment(path: []const u8, line: git.DiffLine) void {
+    const left = line.kind == .deletion;
+    const n = if (left) line.old_no else line.new_no;
+    if (n == 0) return;
+    review_draft_path.clearRetainingCapacity();
+    review_draft_path.appendSlice(app.gpa, path) catch return;
+    review_draft_line = n;
+    review_draft_left = left;
+    review_draft_text.clearRetainingCapacity();
+    review_draft_open = true;
+}
+
+/// Whether a comment waits on this line of `path`.
+pub fn hasPendingOn(path: []const u8, line: git.DiffLine) bool {
+    for (review_pending.items) |c| {
+        if (!std.mem.eql(u8, c.path, path)) continue;
+        if (c.left and line.kind == .deletion and c.line == line.old_no) return true;
+        if (!c.left and line.kind != .deletion and c.line == line.new_no) return true;
+    }
+    return false;
+}
+
+pub fn addDraftToReview() void {
+    const text = std.mem.trim(u8, review_draft_text.items, " \n\t");
+    if (text.len == 0) return;
+    const path = app.gpa.dupe(u8, review_draft_path.items) catch return;
+    const body = app.gpa.dupe(u8, text) catch {
+        app.gpa.free(path);
+        return;
+    };
+    review_pending.append(app.gpa, .{ .path = path, .line = review_draft_line, .left = review_draft_left, .body = body }) catch {
+        app.gpa.free(path);
+        app.gpa.free(body);
+        return;
+    };
+    review_draft_open = false;
+    review_draft_text.clearRetainingCapacity();
+}
+
+/// The JSON GitHub's reviews endpoint takes: the event, the words over it,
+/// and each comment on its line and side.
+pub fn reviewJson(a: std.mem.Allocator, event: []const u8, body: []const u8, comments: []const PendingComment) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "{\"event\":");
+    try github.jsonString(a, &out, event);
+    try out.appendSlice(a, ",\"body\":");
+    try github.jsonString(a, &out, body);
+    try out.appendSlice(a, ",\"comments\":[");
+    for (comments, 0..) |c, i| {
+        if (i > 0) try out.append(a, ',');
+        try out.appendSlice(a, "{\"path\":");
+        try github.jsonString(a, &out, c.path);
+        try out.print(a, ",\"line\":{d},\"side\":\"{s}\",\"body\":", .{ c.line, if (c.left) "LEFT" else "RIGHT" });
+        try github.jsonString(a, &out, c.body);
+        try out.append(a, '}');
+    }
+    try out.appendSlice(a, "]}");
+    return out.items;
+}
+
+test "a review's JSON carries each comment on its line and side" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var p1 = "src/a.zig".*;
+    var b1 = "say \"why\"".*;
+    var p2 = "b.txt".*;
+    var b2 = "gone?".*;
+    const json = try reviewJson(arena.allocator(), "APPROVE", "", &.{
+        .{ .path = &p1, .line = 12, .left = false, .body = &b1 },
+        .{ .path = &p2, .line = 3, .left = true, .body = &b2 },
+    });
+    try std.testing.expectEqualStrings(
+        \\{"event":"APPROVE","body":"","comments":[{"path":"src/a.zig","line":12,"side":"RIGHT","body":"say \"why\""},{"path":"b.txt","line":3,"side":"LEFT","body":"gone?"}]}
+    , json);
+}
+
+pub const ReviewEvent = enum { comment, approve, request_changes };
+
+pub fn submitReview(event: ReviewEvent) void {
+    const number = review_pr orelse return;
+    const word = switch (event) {
+        .comment => "COMMENT",
+        .approve => "APPROVE",
+        .request_changes => "REQUEST_CHANGES",
+    };
+    // A comment with nothing in it, and asking for changes without saying
+    // which, GitHub refuses.
+    const body = std.mem.trim(u8, review_body.items, " \n\t");
+    if (event != .approve and body.len == 0 and review_pending.items.len == 0) return github_actions.setCommandError("Write something first: a comment on a line, or a few words for the review.");
+    if (event == .request_changes and body.len == 0 and review_pending.items.len == 0) return;
+    const a = dvui.currentWindow().arena();
+    const json = reviewJson(a, word, body, review_pending.items) catch return;
+    var path: [512]u8 = undefined;
+    github_actions.requestApi(switch (event) {
+        .comment => "Sending the review",
+        .approve => "Approving",
+        .request_changes => "Requesting changes",
+    }, "POST", github_actions.apiPath(&path, "/pulls/{d}/reviews", .{number}), json, .clear_review);
+}
+
+/// Over the diff while a request's changes are read: the comment being
+/// written, the ones waiting, and the review they go out in.
+pub fn reviewBar() void {
+    var bar = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .tag = "review_bar",
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = style.surface() },
+        .border = .{ .h = 1 },
+        .color_border = .{ .color = style.border() },
+        .padding = .{ .x = style.space.md, .y = style.space.xs, .w = style.space.lg, .h = style.space.sm },
+    });
+    defer bar.deinit();
+
+    if (review_draft_open) {
+        var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+        defer head.deinit();
+        dvui.icon(@src(), "draft_icon", dvui.entypo.chat, .{ .fill_color = .{ .color = style.accent() } }, .{ .min_size_content = .{ .w = 12, .h = 12 }, .gravity_y = 0.5, .margin = .{ .w = style.space.sm } });
+        dvui.label(@src(), "{s}, line {d}{s}", .{ review_draft_path.items, review_draft_line, if (review_draft_left) " (before)" else "" }, .{ .font = style.smallBold(), .color_text = .{ .color = style.text() }, .gravity_y = 0.5, .expand = .horizontal, .max_size_content = .width(0), .padding = dvui.Rect.all(0) });
+        if (dialog_views.linkButtonTagged(@src(), "Cancel", style.textMuted(), "review:cancel")) review_draft_open = false;
+        if (dialog_views.linkButtonTagged(@src(), "Add to the review", style.accent(), "review:add")) addDraftToReview();
+    }
+    if (review_draft_open) {
+        const te = dialog_views.textField(@src(), .{
+            .text = .{ .array_list = .{ .backing = &review_draft_text, .allocator = app.gpa, .limit = 8192 } },
+            .placeholder = "What about this line?",
+            .multiline = true,
+            .break_lines = true,
+        }, .{ .tag = "review:draft", .expand = .horizontal, .min_size_content = .{ .h = 44 }, .font = style.small(), .margin = .{ .y = style.space.xs } });
+        te.deinit();
+    }
+
+    for (review_pending.items, 0..) |c, i| {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = false, .margin = .{ .y = 2 } });
+        defer row.deinit();
+        dvui.icon(@src(), "pending_icon", dvui.entypo.chat, .{ .fill_color = .{ .color = style.textMuted() } }, .{ .min_size_content = .{ .w = 11, .h = 11 }, .gravity_y = 0.5, .margin = .{ .w = style.space.sm } });
+        dvui.label(@src(), "{s}:{d}", .{ std.fs.path.basename(c.path), c.line }, .{ .font = style.small(), .color_text = .{ .color = style.textMuted() }, .gravity_y = 0.5, .padding = dvui.Rect.all(0), .margin = .{ .w = style.space.sm } });
+        dvui.label(@src(), "{s}", .{c.body}, .{ .font = style.small(), .color_text = .{ .color = style.text() }, .gravity_y = 0.5, .expand = .horizontal, .max_size_content = .width(0), .padding = dvui.Rect.all(0) });
+        if (dialog_views.iconButton(@src(), "pending_drop", "Take it out of the review", dvui.entypo.cross, style.textFaint())) {
+            const gone = review_pending.orderedRemove(i);
+            app.gpa.free(gone.path);
+            app.gpa.free(gone.body);
+            break;
+        }
+    }
+
+    var foot = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false, .margin = .{ .y = style.space.xs } });
+    defer foot.deinit();
+    const n = review_pending.items.len;
+    if (n == 0 and !review_draft_open) {
+        dvui.label(@src(), "Click a line to comment on it: the comments go out together, as one review", .{}, .{ .font = style.tiny(), .color_text = .{ .color = style.textFaint() }, .gravity_y = 0.5, .expand = .horizontal, .padding = dvui.Rect.all(0) });
+    } else {
+        dvui.label(@src(), "{d} comment{s} waiting", .{ n, window_chrome.plural(n) }, .{ .font = style.tiny(), .color_text = .{ .color = style.textMuted() }, .gravity_y = 0.5, .expand = .horizontal, .padding = dvui.Rect.all(0) });
+        if (n > 0 and dialog_views.linkButtonTagged(@src(), "Discard", style.textMuted(), "review:discard")) clearReview();
+    }
+    if (dialog_views.linkButtonTagged(@src(), "Comment", style.accent(), "review:comment")) submitReview(.comment);
+    if (dialog_views.linkButtonTagged(@src(), "Approve", style.success(), "review:approve")) submitReview(.approve);
+    if (dialog_views.linkButtonTagged(@src(), "Request changes", style.danger(), "review:request_changes")) submitReview(.request_changes);
 }
 
 /// Where `remote`'s `branch` points, as the history last read it.

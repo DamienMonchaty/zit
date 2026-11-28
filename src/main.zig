@@ -508,6 +508,9 @@ pub var compare_label: []const u8 = "";
 /// as GitHub shows a pull request.
 pub fn startCompare(from: git.Oid, to: git.Oid, from_name: []const u8, to_name: []const u8) void {
     const r = repo orelse return;
+    // A comparison of anything but a request's changes reviews nothing; a
+    // request's sets it again straight after.
+    pr_editor.review_pr = null;
     compare_from = r.mergeBase(from, to) orelse from;
     compare_to = to;
     compare_label = std.fmt.bufPrint(&compare_label_buf, "{s} → {s}", .{ from_name, to_name }) catch "";
@@ -1137,6 +1140,7 @@ fn appDeinit(win: *dvui.Window) void {
     picked_lines.deinit(gpa);
     rebase_view.freeLinePicks();
     rebase_view.freeMultiRebase();
+    pr_editor.freeReview();
     pr_list.pr_comment.deinit(gpa);
     pr_editor.clearPrEdit();
     pr_create.clearPrCreate();
