@@ -970,7 +970,31 @@ fn conflictOutput() void {
             .padding = dvui.Rect.all(0),
         });
         _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-        if (dialog_views.linkButton(@src(), "Open this file", style.textMuted())) commit_view.openPath(app.selected_path.items);
+        if (output_editing) {
+            if (dialog_views.linkButtonTagged(@src(), "Cancel", style.textMuted(), "output:cancel")) stopOutputEdit();
+            if (dialog_views.linkButtonTagged(@src(), "Save", style.accent(), "output:save")) repo_io.requestAction(.save_output);
+        } else {
+            if (dialog_views.linkButtonTagged(@src(), "Edit here", style.textMuted(), "output:edit")) startOutputEdit();
+            if (dialog_views.linkButton(@src(), "Open this file", style.textMuted())) commit_view.openPath(app.selected_path.items);
+        }
+    }
+
+    // Typed into, as GitKraken's output is: the file as it stands, the
+    // regions not answered yet still between their markers.
+    if (output_editing) {
+        // Another file opened, or this one re-read: what was typed was for
+        // the text it started from.
+        if (!std.mem.eql(u8, output_edit_path.items, app.selected_path.items) or output_edit_from != std.hash.Wyhash.hash(0, app.conflict_text)) {
+            stopOutputEdit();
+        } else {
+            const te = dialog_views.textField(@src(), .{
+                .text = .{ .array_list = .{ .backing = &output_edit, .allocator = app.gpa, .limit = app.MAX_CONFLICT_BYTES } },
+                .multiline = true,
+                .break_lines = false,
+            }, .{ .tag = "output:text", .expand = .both, .font = style.mono(), .background = false, .border = dvui.Rect.all(0), .margin = dvui.Rect.all(0) });
+            te.deinit();
+            return;
+        }
     }
 
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
@@ -1015,6 +1039,35 @@ fn conflictOutput() void {
             .padding = .{ .x = style.space.md, .y = style.space.sm },
         });
     }
+}
+
+/// The output pane being typed into, and what it holds.
+pub var output_editing = false;
+pub var output_edit: std.ArrayList(u8) = .empty;
+var output_edit_path: std.ArrayList(u8) = .empty;
+/// The file's text it started from, by hash: re-read since, it is stale.
+var output_edit_from: u64 = 0;
+
+pub fn startOutputEdit() void {
+    output_edit.clearRetainingCapacity();
+    output_edit.appendSlice(app.gpa, app.conflict_text) catch return;
+    output_edit_path.clearRetainingCapacity();
+    output_edit_path.appendSlice(app.gpa, app.selected_path.items) catch return;
+    output_edit_from = std.hash.Wyhash.hash(0, app.conflict_text);
+    output_editing = true;
+}
+
+pub fn stopOutputEdit() void {
+    output_editing = false;
+    output_edit.clearRetainingCapacity();
+}
+
+pub fn freeOutputEdit() void {
+    output_editing = false;
+    output_edit.deinit(app.gpa);
+    output_edit_path.deinit(app.gpa);
+    output_edit = .empty;
+    output_edit_path = .empty;
 }
 
 /// One line of the output, or — with no text — the marker for an unanswered

@@ -335,6 +335,7 @@ fn resetUiGlobals() void {
     app.picked_lines.deinit(app.gpa);
     rebase_view.freeLinePicks();
     rebase_view.freeMultiRebase();
+    rebase_view.freeOutputEdit();
     rebase_view.multi_open = false;
     pr_editor.freeReview();
     app.picked_lines = .empty;
@@ -930,6 +931,63 @@ test "a conflict answered line by line, GitKraken's way, keeps the lines picked"
     const now = try tmp.dir.readFileAlloc(app.app_io, "f.txt", app.gpa, .limited(256));
     defer app.gpa.free(now);
     try std.testing.expectEqualStrings("top\nmain one\nfeat two\nend\n", now);
+}
+
+test "the output of a conflict is typed into and saved, and U takes it back" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "f.txt", "top\nmid\nend\n");
+    try expectGit(dir, &.{ "switch", "-q", "-c", "feat" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = "top\nfeat\nend\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "feat" });
+    try expectGit(dir, &.{ "switch", "-q", "main" });
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = "top\nmain\nend\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "main" });
+    var merged = try run.git(app.gpa, app.app_io, dir, &.{ "merge", "feat" });
+    merged.deinit(app.gpa);
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectChange("f.txt", .unstaged);
+    try dvui.testing.settle(frameArrowCursor);
+    const before = try tmp.dir.readFileAlloc(app.app_io, "f.txt", app.gpa, .limited(256));
+    defer app.gpa.free(before);
+
+    try clickAt(try tagCenter("output:edit"));
+    _ = try tagRect("output:text");
+    try std.testing.expectEqualStrings(before, rebase_view.output_edit.items);
+    // Keys reach it.
+    try clickAt(try tagCenter("output:text"));
+    try typeText("!");
+    try std.testing.expect(std.mem.indexOfScalar(u8, rebase_view.output_edit.items, '!') != null);
+    // Typed: the whole of it, as a hand would leave it.
+    rebase_view.output_edit.clearRetainingCapacity();
+    try rebase_view.output_edit.appendSlice(app.gpa, "top\nmain and feat\nend\n");
+    try clickAt(try tagCenter("output:save"));
+    try std.testing.expectEqual(@as(?[]u8, null), tab_strip.command_error);
+    try std.testing.expect(!rebase_view.output_editing);
+    const now = try tmp.dir.readFileAlloc(app.app_io, "f.txt", app.gpa, .limited(256));
+    defer app.gpa.free(now);
+    try std.testing.expectEqualStrings("top\nmain and feat\nend\n", now);
+
+    // A pick like the others: undone, the markers are back.
+    repo_io.requestAction(.undo_resolve);
+    _ = repo_io.runAction();
+    const back = try tmp.dir.readFileAlloc(app.app_io, "f.txt", app.gpa, .limited(256));
+    defer app.gpa.free(back);
+    try std.testing.expectEqualStrings(before, back);
 }
 
 test "a conflicted merge is resolved and continued" {

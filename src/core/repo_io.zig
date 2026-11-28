@@ -592,6 +592,8 @@ pub const Action = enum {
     resolve,
     /// The region `action_conflict` answered with the lines picked in it.
     resolve_lines,
+    /// The open file as typed in the output pane, written back.
+    save_output,
     /// Every region that resolves on its own, in the open file.
     resolve_safe,
     /// The open file as it was before its last pick.
@@ -716,6 +718,7 @@ pub fn runAction() bool {
         .prompt => github_actions.runPrompt(),
         .resolve => github_actions.runResolve(),
         .resolve_lines => github_actions.runResolveLines(),
+        .save_output => github_actions.runSaveOutput(),
         .resolve_safe => github_actions.runResolveSafe(),
         .undo_resolve => github_actions.runUndoResolve(),
         .take_file => github_actions.runTakeFile(),

@@ -823,6 +823,12 @@ pub fn runResolveLines() void {
     _ = writeConflictFile(next, true);
 }
 
+/// The output pane's text written over the file, as typed there: a pick
+/// like any other, U takes it back.
+pub fn runSaveOutput() void {
+    if (writeConflictFile(rebase_view.output_edit.items, true)) rebase_view.stopOutputEdit();
+}
+
 /// Every region that resolves on its own, at once: each keeps the side that
 /// changed it, line by line at the finest. The file written in one pass —
 /// one region at a time was a copy of all of it for each, 345 ms for 250

@@ -1140,6 +1140,7 @@ fn appDeinit(win: *dvui.Window) void {
     picked_lines.deinit(gpa);
     rebase_view.freeLinePicks();
     rebase_view.freeMultiRebase();
+    rebase_view.freeOutputEdit();
     pr_editor.freeReview();
     pr_list.pr_comment.deinit(gpa);
     pr_editor.clearPrEdit();
