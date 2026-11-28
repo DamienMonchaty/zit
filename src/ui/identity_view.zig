@@ -592,6 +592,7 @@ pub fn keysDialog() void {
         defer card.deinit();
         repo_settings.shortcutRow(@src(), "Ctrl+B", "Show or hide the branches panel");
         repo_settings.shortcutRow(@src(), "Ctrl+J", "Show or hide the changes panel");
+        repo_settings.shortcutRow(@src(), "Ctrl+Shift+F", "Focus mode: both panels away, or back");
         repo_settings.shortcutRow(@src(), "Ctrl+Shift+PgUp/PgDn", "Move this tab left / right");
         repo_settings.shortcutRow(@src(), "Ctrl+Plus, Ctrl+Minus", "Zoom in / out, from 70 to 200 %");
         repo_settings.shortcutRow(@src(), "Ctrl+0", "Back to 100 %");

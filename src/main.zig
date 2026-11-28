@@ -243,6 +243,24 @@ pub var detail_split: f32 = 0.68;
 /// panel comes back the width it was.
 pub var show_sidebar: bool = true;
 pub var show_detail: bool = true;
+
+/// Focus mode: both panels away, the graph or the diff the whole width.
+/// What they were before, to put back on leaving it.
+pub var focus_mode = false;
+var focus_saved: [2]bool = .{ true, true };
+
+pub fn toggleFocus() void {
+    if (focus_mode) {
+        show_sidebar = focus_saved[0];
+        show_detail = focus_saved[1];
+        focus_mode = false;
+        return;
+    }
+    focus_saved = .{ show_sidebar, show_detail };
+    show_sidebar = false;
+    show_detail = false;
+    focus_mode = true;
+}
 /// What a hidden panel's seam points at instead: no room on that side. The
 /// paned widget writes through it while dragging, so these are not consts.
 var no_split: f32 = 0;
@@ -1486,6 +1504,10 @@ fn statusBar() void {
         home_page.statusStat(@src(), dvui.entypo.flow_branch, h.refCount(.local), "branch", "branches");
         home_page.statusStat(@src(), dvui.entypo.archive, h.stashes.len, "stash", "stashes");
     }
+
+    // A panel brought back by hand ends focus mode, with nothing to restore.
+    if (focus_mode and (show_sidebar or show_detail)) focus_mode = false;
+    if (focus_mode and dialog_views.chipButtonTagged(@src(), dvui.entypo.eye, "Focus — Ctrl+Shift+F to leave", true, "status:focus")) toggleFocus();
 
     // What is running, and what failed: the one line about the last command,
     // on a pill of its colour. Both at once: a job clears the line as it

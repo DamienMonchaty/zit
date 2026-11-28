@@ -146,6 +146,7 @@ const commands = [_]Command{
             app.show_detail = !app.show_detail;
         }
     }.f },
+    .{ .name = "Focus mode: both panels away, or back", .icon = dvui.entypo.eye, .keys = "Ctrl+Shift+F", .run = app.toggleFocus },
     .{ .name = "Zoom in", .icon = dvui.entypo.plus, .keys = "Ctrl+=", .needs_repo = false, .run = struct {
         fn f() void {
             tab_strip.setZoom(tab_strip.zoom + 0.1);

@@ -6058,6 +6058,47 @@ test "the pull requests and issues sections wait for a GitHub account" {
     _ = try tagRect("section:ISSUES");
 }
 
+test "focus mode puts both panels away and back as they were" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+    defer {
+        app.focus_mode = false;
+        app.show_sidebar = true;
+        app.show_detail = true;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    try dvui.testing.settle(frameArrowCursor);
+
+    // The changes panel already away: it stays away on leaving.
+    app.show_detail = false;
+    try pressFrame(.f, @enumFromInt(@intFromEnum(dvui.enums.Mod.lcontrol) | @intFromEnum(dvui.enums.Mod.lshift)));
+    try std.testing.expect(app.focus_mode and !app.show_sidebar and !app.show_detail);
+    try expectNoTag("sidebar_filter");
+    try clickAt(try tagCenter("status:focus"));
+    try std.testing.expect(!app.focus_mode and app.show_sidebar and !app.show_detail);
+    _ = try tagRect("sidebar_filter");
+
+    // A panel brought back by hand ends it.
+    try pressFrame(.f, @enumFromInt(@intFromEnum(dvui.enums.Mod.lcontrol) | @intFromEnum(dvui.enums.Mod.lshift)));
+    try pressFrame(.b, .lcontrol);
+    try std.testing.expect(!app.focus_mode and app.show_sidebar);
+    try expectNoTag("status:focus");
+}
+
 test "a double-click on the sidebar's seam fits it to the longest branch name" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

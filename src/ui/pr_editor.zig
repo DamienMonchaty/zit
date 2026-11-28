@@ -1425,6 +1425,7 @@ pub fn shortcuts() void {
                     app.show_detail = !app.show_detail;
                 }
             }.f;
+            if (pressedShift(ke, .f)) break :blk app.toggleFocus;
             // Ctrl+F: the commit search, where the graph is up.
             if (pressed(ke, .f, true)) break :blk struct {
                 fn f() void {
