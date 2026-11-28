@@ -1410,39 +1410,55 @@ pub const Repo = struct {
             for (filter.hidden) |name| hidden_set.put(gpa, name, {}) catch return error.Git;
             filter.hidden_set = &hidden_set;
         }
-        var walk: ?*c.git_revwalk = null;
-        try check(c.git_revwalk_new(&walk, self.ptr));
-        defer c.git_revwalk_free(walk);
-
-        // Topological first so parents never appear above their children, then
-        // by time so independent branches interleave the way they happened.
-        try check(c.git_revwalk_sorting(walk, c.GIT_SORT_TOPOLOGICAL | c.GIT_SORT_TIME));
-
         // Every ref, not just HEAD: a branch that is not an ancestor of HEAD
         // still belongs on the graph, which is the whole point of drawing one.
         // First-parent starts at HEAD alone, unless branches are picked.
-        var pushed = false;
-        if (filter.first_parent) try check(c.git_revwalk_simplify_first_parent(walk));
+        var starts: std.ArrayList(Oid) = .empty;
+        defer starts.deinit(gpa);
         for (refs) |r| {
             if (!filter.walks(r)) continue;
             if (filter.first_parent and filter.only.len == 0) continue;
-            if (c.git_revwalk_push(walk, &r.target) == 0) pushed = true;
+            starts.append(gpa, r.target) catch return error.Git;
         }
         // HEAD itself too, unless branches are picked to show alone: a
         // detached HEAD is on no ref, and the commits made there belong on
         // the graph.
         if (filter.only.len == 0) {
-            if (self.headOid()) |head| {
-                if (c.git_revwalk_push(walk, &head) == 0) pushed = true;
-            }
+            if (self.headOid()) |head| starts.append(gpa, head) catch return error.Git;
         }
         // A filter that keeps nothing — its branch was deleted — keeps all.
-        if (!pushed) {
-            for (refs) |r| {
-                if (c.git_revwalk_push(walk, &r.target) == 0) pushed = true;
-            }
+        if (starts.items.len == 0) {
+            for (refs) |r| starts.append(gpa, r.target) catch return error.Git;
         }
-        if (!pushed) return &.{};
+
+        const narrowed = filter.authors.len > 0;
+
+        // Narrowed to authors, libgit2's walk: what joins the kept commits
+        // up relies on its order, children always first, over up to
+        // MAX_WALKED of them. Otherwise Zit's own (`dateOrder`): libgit2
+        // walks a whole history before its topological order hands back
+        // the first commit — 85,906 for git/git — when 5,000 are shown.
+        var walk: ?*c.git_revwalk = null;
+        defer if (walk) |w| c.git_revwalk_free(w);
+        var order: []Oid = &.{};
+        defer gpa.free(order);
+        if (narrowed) {
+            try check(c.git_revwalk_new(&walk, self.ptr));
+            // Topological first so parents never appear above their
+            // children, then by time so independent branches interleave
+            // the way they happened.
+            try check(c.git_revwalk_sorting(walk, c.GIT_SORT_TOPOLOGICAL | c.GIT_SORT_TIME));
+            if (filter.first_parent) try check(c.git_revwalk_simplify_first_parent(walk));
+            var pushed = false;
+            for (starts.items) |id| {
+                if (c.git_revwalk_push(walk, &id) == 0) pushed = true;
+            }
+            if (!pushed) return &.{};
+        } else {
+            order = try self.dateOrder(gpa, starts.items, filter.first_parent, MAX_COMMITS);
+            if (order.len == 0) return &.{};
+        }
+        var next_in_order: usize = 0;
 
         var commits: std.ArrayList(Commit) = .empty;
         defer commits.deinit(gpa);
@@ -1465,7 +1481,6 @@ pub const Repo = struct {
 
         // Narrowed to authors: every commit walked, kept or not, in the walk's
         // order with its parents — what joins the kept ones up afterwards.
-        const narrowed = filter.authors.len > 0;
         var skip_arena: std.heap.ArenaAllocator = .init(gpa);
         defer skip_arena.deinit();
         var visits: std.ArrayList(Visit) = .empty;
@@ -1473,7 +1488,14 @@ pub const Repo = struct {
         var visited: usize = 0;
 
         var oid: Oid = undefined;
-        while (commits.items.len < MAX_COMMITS and visited < MAX_WALKED and c.git_revwalk_next(&oid, walk) == 0) {
+        while (commits.items.len < MAX_COMMITS and visited < MAX_WALKED) {
+            if (narrowed) {
+                if (c.git_revwalk_next(&oid, walk) != 0) break;
+            } else {
+                if (next_in_order >= order.len) break;
+                oid = order[next_in_order];
+                next_in_order += 1;
+            }
             visited += 1;
             var commit: ?*c.git_commit = null;
             if (c.git_commit_lookup(&commit, self.ptr, &oid) < 0) continue;
@@ -1559,6 +1581,111 @@ pub const Repo = struct {
 
         if (narrowed) try joinKept(gpa, arena, commits.items, visits.items);
         return arena.dupe(Commit, commits.items) catch return error.Git;
+    }
+
+    /// The first `max` commits from `starts` the way the graph wants them:
+    /// newest first, and never a parent above one of its children.
+    ///
+    /// Newest first by a queue on commit time, as `git log` walks, stopping
+    /// at `max` — libgit2's topological order reads the whole history before
+    /// it returns anything. Then the commits taken are put in topological
+    /// order among themselves, the walk's order breaking ties: where clocks
+    /// agree it is already that, and where a commit is dated before its
+    /// parent, the parent goes under it anyway. Owned by `gpa`.
+    fn dateOrder(self: Repo, gpa: std.mem.Allocator, starts: []const Oid, first_parent: bool, max: usize) Error![]Oid {
+        const Item = struct { time: i64, id: Oid };
+        const Queue = std.PriorityQueue(Item, void, struct {
+            fn newer(_: void, x: Item, y: Item) std.math.Order {
+                return std.math.order(y.time, x.time);
+            }
+        }.newer);
+        var queue: Queue = .empty;
+        defer queue.deinit(gpa);
+        var seen: std.AutoHashMapUnmanaged(Oid, void) = .empty;
+        defer seen.deinit(gpa);
+
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        var taken: std.ArrayList(Oid) = .empty;
+        defer taken.deinit(gpa);
+        var parents_of: std.ArrayList([]const Oid) = .empty;
+        defer parents_of.deinit(gpa);
+
+        for (starts) |id| {
+            if ((seen.getOrPut(gpa, id) catch return error.Git).found_existing) continue;
+            var commit: ?*c.git_commit = null;
+            if (c.git_commit_lookup(&commit, self.ptr, &id) < 0) continue;
+            defer c.git_commit_free(commit);
+            queue.push(gpa, .{ .time = c.git_commit_time(commit), .id = id }) catch return error.Git;
+        }
+
+        while (taken.items.len < max) {
+            const item = queue.pop() orelse break;
+            var commit: ?*c.git_commit = null;
+            if (c.git_commit_lookup(&commit, self.ptr, &item.id) < 0) continue;
+            defer c.git_commit_free(commit);
+            const n = c.git_commit_parentcount(commit);
+            const parents = scratch.allocator().alloc(Oid, n) catch return error.Git;
+            var kept: usize = 0;
+            for (0..n) |i| {
+                const pid = (c.git_commit_parent_id(commit, @intCast(i)) orelse continue).*;
+                parents[kept] = pid;
+                kept += 1;
+                // First-parent: the others are not walked to, only kept for
+                // the order, should the walk reach them another way.
+                if (first_parent and i > 0) continue;
+                if ((seen.getOrPut(gpa, pid) catch return error.Git).found_existing) continue;
+                var parent: ?*c.git_commit = null;
+                if (c.git_commit_lookup(&parent, self.ptr, &pid) < 0) continue;
+                defer c.git_commit_free(parent);
+                queue.push(gpa, .{ .time = c.git_commit_time(parent), .id = pid }) catch return error.Git;
+            }
+            taken.append(gpa, item.id) catch return error.Git;
+            parents_of.append(gpa, parents[0..kept]) catch return error.Git;
+        }
+        return topoWithin(gpa, taken.items, parents_of.items);
+    }
+
+    /// `ids` in topological order among themselves — each before its
+    /// parents that are also in `ids` — and otherwise in the order given.
+    fn topoWithin(gpa: std.mem.Allocator, ids: []const Oid, parents_of: []const []const Oid) Error![]Oid {
+        var index: std.AutoHashMapUnmanaged(Oid, u32) = .empty;
+        defer index.deinit(gpa);
+        index.ensureTotalCapacity(gpa, @intCast(ids.len)) catch return error.Git;
+        for (ids, 0..) |id, i| index.putAssumeCapacity(id, @intCast(i));
+        // How many of each one's children are still to be placed.
+        const waiting = gpa.alloc(u32, ids.len) catch return error.Git;
+        defer gpa.free(waiting);
+        @memset(waiting, 0);
+        for (parents_of) |ps| for (ps) |p| {
+            if (index.get(p)) |at| waiting[at] += 1;
+        };
+        const Ready = std.PriorityQueue(u32, void, struct {
+            fn first(_: void, x: u32, y: u32) std.math.Order {
+                return std.math.order(x, y);
+            }
+        }.first);
+        var ready: Ready = .empty;
+        defer ready.deinit(gpa);
+        for (waiting, 0..) |w, i| if (w == 0) ready.push(gpa, @intCast(i)) catch return error.Git;
+        const out = gpa.alloc(Oid, ids.len) catch return error.Git;
+        var n: usize = 0;
+        while (ready.pop()) |i| {
+            out[n] = ids[i];
+            n += 1;
+            for (parents_of[i]) |p| {
+                const at = index.get(p) orelse continue;
+                waiting[at] -= 1;
+                if (waiting[at] == 0) ready.push(gpa, at) catch return error.Git;
+            }
+        }
+        // Every commit placed: a history has no cycles. Were one missing,
+        // the walk's order for it rather than a hole.
+        if (n < ids.len) {
+            gpa.free(out);
+            return gpa.dupe(Oid, ids) catch error.Git;
+        }
+        return out;
     }
 
     /// A commit walked for an author filter: its parents if passed over, its
@@ -2760,6 +2887,25 @@ fn parseHunkCounts(header: []const u8) ?[4]u32 {
     var v: [4]u32 = undefined;
     for (&v) |*x| x.* = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
     return v;
+}
+
+test "a commit dated before its parent still goes above it" {
+    const id = struct {
+        fn of(b: u8) Oid {
+            var o: Oid = std.mem.zeroes(Oid);
+            o.id[0] = b;
+            return o;
+        }
+    }.of;
+    // Walked by date: the parent B came out first, its clock being ahead;
+    // C is another branch's, after both.
+    const ids = [_]Oid{ id(2), id(1), id(3) };
+    const parents = [_][]const Oid{ &.{}, &.{id(2)}, &.{} };
+    const out = try Repo.topoWithin(std.testing.allocator, &ids, &parents);
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualSlices(u8, &id(1).id, &out[0].id);
+    try std.testing.expectEqualSlices(u8, &id(2).id, &out[1].id);
+    try std.testing.expectEqualSlices(u8, &id(3).id, &out[2].id);
 }
 
 test "picked lines across hunks make one patch, the later hunks moved by the earlier" {
