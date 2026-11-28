@@ -6058,6 +6058,48 @@ test "the pull requests and issues sections wait for a GitHub account" {
     _ = try tagRect("section:ISSUES");
 }
 
+// Windows sends AltGr as Ctrl+Alt: on a French or German keyboard, `@`,
+// `}`, `€`, `[` … are typed with it. None of the Ctrl shortcuts may fire on
+// one, or typing an email address resets the zoom.
+test "AltGr, which Windows sends as Ctrl+Alt, sets off no shortcut" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    try dvui.testing.settle(frameArrowCursor);
+
+    tab_strip.setZoom(1.2);
+    const altgr: dvui.enums.Mod = @enumFromInt(@intFromEnum(dvui.enums.Mod.lcontrol) | @intFromEnum(dvui.enums.Mod.ralt));
+    try dvui.testing.settle(frameArrowCursor);
+    for ([_]dvui.enums.Key{ .zero, .equal, .minus, .b, .j, .f, .t, .w, .z, .p, .comma }) |key| {
+        try pressFrame(key, altgr);
+        }
+    try std.testing.expectEqual(@as(f32, 1.2), tab_strip.zoom);
+    try std.testing.expect(app.show_sidebar and app.show_detail and !app.focus_mode);
+    try std.testing.expect(!app.new_tab_open);
+    try std.testing.expect(app.repo != null);
+
+    // The same keys with Ctrl alone still do.
+    try pressFrame(.zero, .lcontrol);
+    try std.testing.expectEqual(@as(f32, 1.0), tab_strip.zoom);
+    try pressFrame(.b, .lcontrol);
+    try std.testing.expect(!app.show_sidebar);
+    app.show_sidebar = true;
+}
+
 test "focus mode puts both panels away and back as they were" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;
