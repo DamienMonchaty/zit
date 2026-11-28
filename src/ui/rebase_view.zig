@@ -217,7 +217,7 @@ pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Sectio
         });
         defer row.deinit();
 
-        commit_view.sectionFace(collapsed.*, section.title(), all_hidden);
+        commit_view.sectionFace(collapsed.*, section.title(), all_hidden, section.icon());
         if (all_hidden) dvui.icon(@src(), "section_hidden", identity_view.eyeIcon(true), .{ .fill_color = .{ .color = style.textFaint() } }, .{
             .min_size_content = .{ .w = 12, .h = 12 },
             .gravity_y = 0.5,

@@ -817,13 +817,15 @@ fn accordion(src: std.builtin.SourceLocation, id: usize, title: []const u8, coun
 
 /// A folding section's header, the same on either side of the window: the
 /// chevron in the text's colour, its name semi-bold.
-/// `faded`: everything in it out of the graph.
-pub fn sectionFace(folded: bool, title: []const u8, faded: bool) void {
+/// `faded`: everything in it out of the graph. `icon`: what the section
+/// holds, in the chevron's place — the sidebar's, as GitKraken's.
+pub fn sectionFace(folded: bool, title: []const u8, faded: bool, icon: ?[]const u8) void {
     // In the toolbar's grey, as its buttons' captions are: a head says where
     // things are, and white made it louder than what it heads.
     // The gap after the chevron puts the title over the rows' names, which
     // start past the eye's gutter.
-    dvui.icon(@src(), "section_chevron", if (folded) dvui.entypo.chevron_small_right else dvui.entypo.chevron_small_down, .{ .fill_color = .{ .color = if (faded) style.textFaint() else style.textMuted() } }, .{
+    const glyph = icon orelse if (folded) dvui.entypo.chevron_small_right else dvui.entypo.chevron_small_down;
+    dvui.icon(@src(), "section_chevron", glyph, .{ .fill_color = .{ .color = if (faded) style.textFaint() else style.textMuted() } }, .{
         .min_size_content = .{ .w = 12, .h = 12 },
         .gravity_y = 0.5,
         .margin = .{ .w = rebase_view.SECTION_CHEVRON_GAP },
@@ -1666,7 +1668,7 @@ fn changesSection(
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = false, .padding = .{ .x = style.space.md } });
             defer row.deinit();
-            sectionFace(folded.*, caption, false);
+            sectionFace(folded.*, caption, false, null);
             countPill(changes.len);
         }
         if (bw.clicked()) folded.* = !folded.*;

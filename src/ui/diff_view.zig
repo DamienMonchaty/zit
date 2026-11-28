@@ -248,6 +248,19 @@ pub const Section = enum(u8) {
         };
     }
 
+    /// Its icon on its header, in the chevron's place.
+    pub fn icon(self: Section) []const u8 {
+        return switch (self) {
+            .local => dvui.entypo.laptop,
+            .remotes => dvui.entypo.cloud,
+            .worktrees => dvui.entypo.folder,
+            .stashes => dvui.entypo.archive,
+            .pulls => dvui.entypo.merge,
+            .issues => dvui.entypo.info_with_circle,
+            .tags => dvui.entypo.tag,
+        };
+    }
+
     /// What an open section with nothing in it says, in its place.
     pub fn empty(self: Section) ?[]const u8 {
         return switch (self) {
