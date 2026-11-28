@@ -180,6 +180,7 @@ pub fn identityDialog() void {
 
 pub fn openSettings(section: usize) void {
     settings_open = true;
+    ssh_loaded = false;
     settings_rect = .{};
     signing_loaded = false;
     repo_settings.repo_prefs_loaded = false;
@@ -393,6 +394,7 @@ pub fn settingsDialog() void {
             }
             if (dialog_views.dialogButton(@src(), "Edit…", false)) openIdentity();
         }
+        if (settings_page == 1) sshKeysCard();
         if (SettingsCard.begin(2)) |card| {
             defer card.end();
             var section = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -923,5 +925,126 @@ fn loadSigning() void {
         } else if (std.mem.eql(u8, line[0..space], "gpg.format")) {
             signing_format = if (std.mem.eql(u8, value, "ssh")) "ssh" else "openpgp";
         }
+    }
+}
+
+// === SSH keys ===
+
+/// A public key in ~/.ssh: what its file says, and the fingerprint
+/// `ssh-keygen -l` would print for it.
+pub const SshKey = struct {
+    file: []const u8,
+    kind: []const u8,
+    comment: []const u8,
+    /// "SHA256:" and the hash of the key, unpadded base64.
+    fingerprint: [7 + 43]u8,
+    /// The whole line, to copy: what a host asks to be pasted.
+    line: []const u8,
+};
+
+var ssh_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+var ssh_keys: []SshKey = &.{};
+var ssh_loaded = false;
+
+/// One `.pub` file's first line: "type base64 [comment]". Null for what is
+/// not a key.
+pub fn parseSshKey(file: []const u8, text: []const u8) ?SshKey {
+    const line = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \r\t");
+    var it = std.mem.tokenizeAny(u8, line, " \t");
+    const kind = it.next() orelse return null;
+    const blob_b64 = it.next() orelse return null;
+    const comment = std.mem.trim(u8, it.rest(), " \t");
+    const dec = std.base64.standard.Decoder;
+    const n = dec.calcSizeForSlice(blob_b64) catch return null;
+    var blob_buf: [16 * 1024]u8 = undefined;
+    if (n > blob_buf.len) return null;
+    dec.decode(blob_buf[0..n], blob_b64) catch return null;
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(blob_buf[0..n], &hash, .{});
+    var key: SshKey = .{ .file = file, .kind = kind, .comment = comment, .fingerprint = undefined, .line = line };
+    @memcpy(key.fingerprint[0..7], "SHA256:");
+    _ = std.base64.standard_no_pad.Encoder.encode(key.fingerprint[7..], &hash);
+    return key;
+}
+
+test "an SSH public key's fingerprint is the one ssh-keygen prints" {
+    // ssh-keygen -l -f on this key: SHA256:jzNm+VfUxK2D891WeHNRQEHTQo7MatWsgTwzvy9MWo0
+    const key = parseSshKey("id.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJhmseq7K+89Jqsnj6KmkAnrlgVfwAox1p25xxBsxPVV ada@host\n").?;
+    try std.testing.expectEqualStrings("ssh-ed25519", key.kind);
+    try std.testing.expectEqualStrings("ada@host", key.comment);
+    try std.testing.expectEqualStrings("SHA256:jzNm+VfUxK2D891WeHNRQEHTQo7MatWsgTwzvy9MWo0", &key.fingerprint);
+    try std.testing.expect(parseSshKey("x.pub", "not a key") == null);
+}
+
+/// The `.pub` files of ~/.ssh, read once each time the settings open.
+fn loadSshKeys() void {
+    if (ssh_loaded) return;
+    ssh_loaded = true;
+    _ = ssh_arena.reset(.retain_capacity);
+    ssh_keys = &.{};
+    const a = ssh_arena.allocator();
+    const home = github_actions.homeDir() orelse return;
+    const sep = if (@import("builtin").os.tag == .windows) "\\" else "/";
+    const dir_path = std.fmt.allocPrint(a, "{s}" ++ sep ++ ".ssh", .{home}) catch return;
+    var dir = std.Io.Dir.openDirAbsolute(app.app_io, dir_path, .{ .iterate = true }) catch return;
+    defer dir.close(app.app_io);
+    var list: std.ArrayList(SshKey) = .empty;
+    var it = dir.iterate();
+    // ponytail: the first 32 keys; nobody keeps more in ~/.ssh.
+    while (it.next(app.app_io) catch null) |entry| {
+        if (list.items.len >= 32) break;
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".pub")) continue;
+        const text = dir.readFileAlloc(app.app_io, entry.name, a, .limited(32 * 1024)) catch continue;
+        const name = a.dupe(u8, entry.name) catch continue;
+        const key = parseSshKey(name, text) orelse continue;
+        list.append(a, key) catch break;
+    }
+    std.mem.sortUnstable(SshKey, list.items, {}, struct {
+        fn lt(_: void, x: SshKey, y: SshKey) bool {
+            return std.mem.lessThan(u8, x.file, y.file);
+        }
+    }.lt);
+    ssh_keys = list.items;
+}
+
+/// The settings' Git identity page: the SSH keys this machine has, to
+/// check one against what a host lists, or copy it there.
+fn sshKeysCard() void {
+    loadSshKeys();
+    var section = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = false, .padding = settings_body_pad, .margin = .{ .y = style.space.lg } });
+    defer section.deinit();
+    settingsField(@src(), "SSH keys", "The public keys in ~/.ssh, with the fingerprint a host shows for each");
+    if (ssh_keys.len == 0) {
+        dvui.label(@src(), "No public key in ~/.ssh.", .{}, .{ .font = style.small(), .color_text = .{ .color = style.textFaint() }, .padding = dvui.Rect.all(0) });
+        return;
+    }
+    for (ssh_keys, 0..) |key, i| {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .id_extra = i,
+            .tag = dialog_views.frameTag("ssh_key", key.file),
+            .expand = .horizontal,
+            .background = true,
+            .color_fill = .{ .color = style.surface() },
+            .border = dvui.Rect.all(1),
+            .color_border = .{ .color = style.border() },
+            .corners = style.radius.row,
+            .padding = dvui.Rect.all(style.space.md),
+            .margin = .{ .h = style.space.sm },
+        });
+        defer row.deinit();
+        dvui.icon(@src(), "ssh_icon", dvui.entypo.key, .{ .fill_color = .{ .color = style.textMuted() } }, .{ .min_size_content = .{ .w = 14, .h = 14 }, .gravity_y = 0.5, .margin = .{ .w = style.space.md } });
+        {
+            var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = false });
+            defer col.deinit();
+            {
+                var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .background = false });
+                defer top.deinit();
+                dvui.label(@src(), "{s}", .{key.file}, .{ .font = style.smallBold(), .color_text = .{ .color = style.text() }, .padding = dvui.Rect.all(0) });
+                dvui.label(@src(), "{s}", .{key.kind}, .{ .font = style.tiny(), .color_text = .{ .color = style.textMuted() }, .gravity_y = 0.5, .margin = .{ .x = style.space.sm }, .padding = dvui.Rect.all(0) });
+                if (key.comment.len > 0) dvui.label(@src(), "{s}", .{key.comment}, .{ .font = style.tiny(), .color_text = .{ .color = style.textFaint() }, .gravity_y = 0.5, .margin = .{ .x = style.space.sm }, .padding = dvui.Rect.all(0) });
+            }
+            dvui.label(@src(), "{s}", .{&key.fingerprint}, .{ .font = style.mono(), .color_text = .{ .color = style.textMuted() }, .expand = .horizontal, .max_size_content = .width(0), .padding = dvui.Rect.all(0), .margin = .{ .y = 2 } });
+        }
+        if (dialog_views.chipButtonTagged(@src(), dvui.entypo.copy, "Copy", false, dialog_views.frameTag("ssh_copy", key.file))) dvui.clipboardTextSet(key.line);
     }
 }
