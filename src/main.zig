@@ -1368,7 +1368,7 @@ pub fn appFrame() !dvui.App.Result {
         pr_editor.body_width = split.data().contentRect().w;
         // A double-click on the seam fits the sidebar to its names.
         if (pr_editor.leftShown() and seamDoubleClicked(split)) {
-            sidebar_split = std.math.clamp(refs_panel.fittedWidth() / @max(1, pr_editor.body_width), 0.08, 0.5);
+            sidebar_split = std.math.clamp(refs_panel.fittedWidth(pr_editor.body_width) / @max(1, pr_editor.body_width), 0.08, 0.5);
             dvui.refresh(null, @src(), null);
         }
 

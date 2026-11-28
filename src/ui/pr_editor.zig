@@ -1239,11 +1239,14 @@ const GRAPH_MIN = 380;
 
 /// History: the commit list, and what the selected commit — or the working
 /// tree — holds, beside it.
+/// Under this there is no room for the list and the commit panel both, and
+/// the list is the view.
+pub const DETAIL_FOLD_W: f32 = 760;
+
 pub fn graphView() void {
     var split = dvui.paned(@src(), .{
         .direction = .horizontal,
-        // Under this there is no room for both, and the list is the view.
-        .collapsed_size = 760,
+        .collapsed_size = DETAIL_FOLD_W,
         .split_ratio = if (app.show_detail) &app.detail_split else &app.all_split,
         .handle_size = 1,
         .draw_in_deinit = false,

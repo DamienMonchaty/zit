@@ -5911,9 +5911,11 @@ test "a double-click on the sidebar's seam fits it to the longest branch name" {
     // The body spans the window from its left edge, at scale 1 here.
     const seam_x = pr_editor.body_width * app.sidebar_split;
     try doubleClickAt(.{ .x = seam_x, .y = filter.y + 200 });
-    const fitted = refs_panel.fittedWidth();
+    const fitted = refs_panel.fittedWidth(pr_editor.body_width);
     try std.testing.expectApproxEqAbs(fitted, pr_editor.body_width * app.sidebar_split, 1);
     try std.testing.expect(app.sidebar_split > before);
+    // Never so wide that the commit panel folds away beside it.
+    _ = try tagRect("commit_summary");
 }
 
 test "the sidebar's eyes hide one ref or a whole section, and its ⋯ opens the menu" {

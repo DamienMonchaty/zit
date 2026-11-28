@@ -7,6 +7,7 @@ const graph_view = @import("graph_view.zig");
 const diff_view = @import("diff_view.zig");
 const rebase_view = @import("rebase_view.zig");
 const commit_view = @import("commit_view.zig");
+const pr_editor = @import("pr_editor.zig");
 const dialog_views = @import("dialog_views.zig");
 const github_actions = @import("../github/github_actions.zig");
 const github_connect = @import("../github/github_connect.zig");
@@ -205,8 +206,10 @@ fn conflictFileRow(id: usize, path: []const u8) void {
 /// The sidebar's width that shows every name in its open sections whole:
 /// branches, remotes and their branches, tags, worktrees, and the section
 /// titles. Stash messages and request titles are sentences, cut as before.
-/// Room is kept for what a line ends with — a pin, ahead and behind.
-pub fn fittedWidth() f32 {
+/// Room is kept for what a line ends with — a pin, ahead and behind. Never
+/// so wide that the content beside it, `body_w` wide with it, drops under
+/// the width where the commit panel folds away.
+pub fn fittedWidth(body_w: f32) f32 {
     const font = style.small();
     var widest: f32 = 0;
     for (std.enums.values(diff_view.Section)) |section| {
@@ -234,5 +237,5 @@ pub fn fittedWidth() f32 {
         }
     }
     const tail: f32 = 56;
-    return rebase_view.SIDE_TEXT_X + widest + tail + rebase_view.SIDE_RIGHT;
+    return @min(rebase_view.SIDE_TEXT_X + widest + tail + rebase_view.SIDE_RIGHT, body_w - pr_editor.DETAIL_FOLD_W - 1);
 }
