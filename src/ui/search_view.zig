@@ -1042,6 +1042,14 @@ pub fn refTag(src: std.builtin.SourceLocation, ref: git.Ref, id: usize, synced: 
         .gravity_y = 0.5,
         .margin = .{ .w = style.space.xs },
     });
+    // Local and on its remote, at the same commit: the cloud beside the
+    // laptop, so where a branch is reads at the same place on every tag —
+    // laptop, cloud, or both.
+    if (synced) dvui.icon(@src(), "synced", dvui.entypo.cloud, .{ .fill_color = .{ .color = ink }, .stroke_color = null }, .{
+        .min_size_content = .{ .w = 11, .h = 11 },
+        .gravity_y = 0.5,
+        .margin = .{ .w = style.space.xs },
+    });
     // In the branch column, as much of the name as the column leaves once
     // the tag's own parts are counted: its padding, icon, border and margin.
     const font = if (ref.head or picked) style.smallBold() else style.small();
@@ -1052,11 +1060,6 @@ pub fn refTag(src: std.builtin.SourceLocation, ref: git.Ref, id: usize, synced: 
         .color_text = .{ .color = ink },
         .gravity_y = 0.5,
         .padding = dvui.Rect.all(0),
-    });
-    if (synced) dvui.icon(@src(), "synced", dvui.entypo.cloud, .{ .fill_color = .{ .color = ink }, .stroke_color = null }, .{
-        .min_size_content = .{ .w = 11, .h = 11 },
-        .gravity_y = 0.5,
-        .margin = .{ .x = style.space.xs },
     });
     trackingMarks(ref.tracking, ink);
     requestBadge(ref, ink);
