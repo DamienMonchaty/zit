@@ -4772,6 +4772,83 @@ test "picked lines of a new file go into the index alone" {
     try std.testing.expectEqualStrings("one\nthree", index.out);
 }
 
+test "lines picked across hunks, a run with Shift, are staged at once from the bar" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    try git.init();
+    defer git.shutdown();
+    // Two hunks far apart: 2 → two, x after 3; 18 → eighteen.
+    var before: std.ArrayList(u8) = .empty;
+    defer before.deinit(app.gpa);
+    for (1..21) |i| try before.print(app.gpa, "{d}\n", .{i});
+    try makeTestRepo(&tmp, dir, "f.txt", before.items);
+    var after: std.ArrayList(u8) = .empty;
+    defer after.deinit(app.gpa);
+    for (1..21) |i| switch (i) {
+        2 => try after.appendSlice(app.gpa, "two\n"),
+        3 => try after.appendSlice(app.gpa, "3\nx\ny\n"),
+        18 => try after.appendSlice(app.gpa, "eighteen\n"),
+        else => try after.print(app.gpa, "{d}\n", .{i}),
+    };
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = after.items });
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectChange("f.txt", .unstaged);
+    try dvui.testing.settle(frameArrowCursor);
+    try expectNoTag("picked_bar");
+
+    const file = app.diff.?.files[0];
+    try std.testing.expectEqual(@as(u32, 2), file.hunk_count);
+    var two: ?usize = null;
+    var y: ?usize = null;
+    var eighteen: ?usize = null;
+    for (file.lines, 0..) |l, i| {
+        if (l.kind == .deletion and std.mem.eql(u8, l.text, "2")) two = i;
+        if (l.kind != .addition) continue;
+        if (std.mem.eql(u8, l.text, "y")) y = i;
+        if (std.mem.eql(u8, l.text, "eighteen")) eighteen = i;
+    }
+    // "-2" clicked, then Shift+click on "y": -2, +two, +x and +y picked, the
+    // context between left out; then "eighteen" in the other hunk.
+    rebase_view.pickClick(file, two.?);
+    dvui.currentWindow().modifiers = .lshift;
+    rebase_view.pickClick(file, y.?);
+    dvui.currentWindow().modifiers = .none;
+    rebase_view.pickClick(file, eighteen.?);
+    try std.testing.expectEqual(@as(usize, 5), rebase_view.pickedCount());
+
+    // The bar says so, and stages every one of them in one go… but the "-18".
+    try dvui.testing.settle(frameArrowCursor);
+    _ = try tagRect("picked_bar");
+    try clickAt(try tagCenter("picked:stage"));
+    try std.testing.expectEqual(@as(?[]u8, null), tab_strip.command_error);
+    const index = try run.capture(app.gpa, app.app_io, dir, &.{ "git", "show", ":f.txt" });
+    defer app.gpa.free(index.out);
+    try std.testing.expect(index.ok);
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(app.gpa);
+    for (1..21) |i| switch (i) {
+        2 => try want.appendSlice(app.gpa, "two\n"),
+        3 => try want.appendSlice(app.gpa, "3\nx\ny\n"),
+        18 => try want.appendSlice(app.gpa, "18\neighteen\n"),
+        else => try want.print(app.gpa, "{d}\n", .{i}),
+    };
+    try std.testing.expectEqualStrings(std.mem.trimEnd(u8, want.items, "\n"), index.out);
+}
+
 test "picked lines are staged and unstaged alone" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

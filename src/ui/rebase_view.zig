@@ -1486,7 +1486,7 @@ pub fn diffLineRow(
                 return;
             }
             // Said where it is done: a click on a line picks it.
-            dvui.label(@src(), "or click lines to pick them", .{}, .{
+            dvui.label(@src(), "or click lines to pick them, Shift+click for a run", .{}, .{
                 .font = style.tiny(),
                 .color_text = .{ .color = style.textFaint() },
                 .gravity_y = 0.5,
@@ -1502,7 +1502,7 @@ pub fn diffLineRow(
         return;
     }
 
-    if (pickable and dvui.clicked(box.data(), .{})) togglePicked(line_index.?, file.lines.len);
+    if (pickable and dvui.clicked(box.data(), .{})) pickClick(file, line_index.?);
 
     // A changed line's edge in its colour, as VS Code and GitKraken mark
     // them: the change is seen down the left of the view without reading.
@@ -1754,6 +1754,83 @@ pub fn togglePicked(index: usize, count: usize) void {
         @memset(app.picked_lines.items, false);
     }
     app.picked_lines.items[index] = !app.picked_lines.items[index];
+}
+
+/// The line a Shift+click runs from: the last one clicked without Shift.
+var pick_anchor: ?usize = null;
+
+/// A click on a changed line: picks it or lets it go; with Shift, every
+/// changed line from the last one clicked to this one is picked, as a list
+/// is selected.
+pub fn pickClick(file: git.FileDiff, index: usize) void {
+    // An anchor left from another file, or picks cleared since — a new
+    // diff clears them — is no anchor.
+    if (dvui.currentWindow().modifiers.shift() and app.picked_lines.items.len == file.lines.len) {
+        if (pick_anchor) |from| if (from < file.lines.len) {
+            for (@min(from, index)..@max(from, index) + 1) |i| {
+                const k = file.lines[i].kind;
+                if (k == .addition or k == .deletion) app.picked_lines.items[i] = true;
+            }
+            return;
+        };
+    }
+    togglePicked(index, file.lines.len);
+    pick_anchor = index;
+}
+
+pub fn pickedCount() usize {
+    var n: usize = 0;
+    for (app.picked_lines.items) |p| n += @intFromBool(p);
+    return n;
+}
+
+/// Over the diff while lines are picked, whichever hunks they are in: how
+/// many, and what to do with them all at once — the hunks' own buttons stay
+/// for one hunk at a time.
+pub fn pickedBar(file: git.FileDiff, side: git.DiffSide) void {
+    const n = pickedCount();
+    if (n == 0) return;
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .tag = "picked_bar",
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = style.accentDim() },
+        .border = .{ .h = 1 },
+        .color_border = .{ .color = style.border() },
+        .padding = .{ .x = style.space.md, .y = style.space.xs, .w = style.space.lg, .h = style.space.xs },
+    });
+    defer bar.deinit();
+    dvui.label(@src(), "{d} line{s} picked", .{ n, window_chrome.plural(n) }, .{
+        .font = style.smallBold(),
+        .color_text = .{ .color = style.text() },
+        .gravity_y = 0.5,
+        .expand = .horizontal,
+        .padding = dvui.Rect.all(0),
+    });
+    if (dialog_views.linkButtonTagged(@src(), "Clear", style.textMuted(), "picked:clear")) {
+        @memset(app.picked_lines.items, false);
+        pick_anchor = null;
+    }
+    if (side == .unstaged and dialog_views.linkButtonTagged(@src(), "Discard them", style.danger(), "picked:discard")) requestPicked(file, side, true);
+    if (dialog_views.linkButtonTagged(@src(), if (side == .unstaged) "Stage them" else "Unstage them", style.accent(), "picked:stage")) requestPicked(file, side, false);
+}
+
+/// Stage, unstage or discard the picked lines of every hunk at once.
+fn requestPicked(file: git.FileDiff, side: git.DiffSide, discard: bool) void {
+    if (repo_io.action != .none) return;
+    const reverse = discard or side == .staged;
+    const patch = (git.patchForPicked(app.gpa, file, app.picked_lines.items, reverse) catch {
+        return github_actions.setCommandError("Out of memory building the patch.");
+    }) orelse return github_actions.setCommandError(if (side == .staged) "Lines of a new or deleted file come out with the whole file." else "Lines of a deleted file go in with the whole file.");
+    if (discard) {
+        defer app.gpa.free(patch);
+        return github_actions.ask(.discard_hunk, patch);
+    }
+    switch (side) {
+        .unstaged => repo_io.request(&.{ "apply", "--cached", "-" }),
+        .staged => repo_io.request(&.{ "apply", "--cached", "--reverse", "-" }),
+    }
+    repo_io.action_input = patch;
 }
 
 pub fn pickedInHunk(file: git.FileDiff, hunk: u32) usize {

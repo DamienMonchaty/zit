@@ -335,6 +335,7 @@ pub fn diffPanel() void {
         .change => |s| if (app.selectedStatus(s) == .renamed) null else s,
         else => null,
     };
+    if (side) |s| rebase_view.pickedBar(d.files[0], s);
 
     // Taller with a larger editor text, never shorter.
     const rh = style.diff_row * @max(1, style.code_scale);

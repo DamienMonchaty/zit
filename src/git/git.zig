@@ -2682,6 +2682,75 @@ pub fn patchForLines(gpa: std.mem.Allocator, file: FileDiff, hunk: u32, picked: 
     return try out.toOwnedSlice(gpa);
 }
 
+/// The picked lines of every hunk of `file`, as one patch: the hunks
+/// `patchForLines` makes, under one header. Each hunk's start on the side
+/// the patch is applied to is the file's own; on the other it moves by what
+/// the hunks before it added or took away. Null when nothing is picked.
+pub fn patchForPicked(gpa: std.mem.Allocator, file: FileDiff, picked: []const bool, reverse: bool) error{OutOfMemory}!?[]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var delta: i64 = 0;
+    var any = false;
+    var hunk: u32 = 0;
+    while (hunk < file.hunk_count) : (hunk += 1) {
+        const one = (try patchForLines(gpa, file, hunk, picked, reverse)) orelse continue;
+        defer gpa.free(one);
+        const at = std.mem.indexOf(u8, one, "\n@@ ") orelse continue;
+        const head_end = std.mem.indexOfScalarPos(u8, one, at + 1, '\n') orelse continue;
+        const counts = parseHunkCounts(one[at + 1 .. head_end]) orelse continue;
+        if (!any) try out.appendSlice(gpa, one[0 .. at + 1]);
+        any = true;
+        // Forward, the old side is what is there; backwards, the new one.
+        var old_start: i64 = counts[0];
+        var new_start: i64 = counts[2];
+        if (reverse) old_start = new_start - delta else new_start = old_start + delta;
+        try out.print(gpa, "@@ -{d},{d} +{d},{d} @@\n", .{ @max(0, old_start), counts[1], @max(0, new_start), counts[3] });
+        try out.appendSlice(gpa, one[head_end + 1 ..]);
+        delta += @as(i64, counts[3]) - @as(i64, counts[1]);
+    }
+    if (!any) {
+        out.deinit(gpa);
+        return null;
+    }
+    return try out.toOwnedSlice(gpa);
+}
+
+/// "@@ -12,7 +12,8 @@" -> 12, 7, 12, 8, as `patchForLines` writes it.
+fn parseHunkCounts(header: []const u8) ?[4]u32 {
+    var it = std.mem.tokenizeAny(u8, header, " ,-+@");
+    var v: [4]u32 = undefined;
+    for (&v) |*x| x.* = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
+    return v;
+}
+
+test "picked lines across hunks make one patch, the later hunks moved by the earlier" {
+    var lines = [_]DiffLine{
+        .{ .kind = .hunk_header, .text = "@@ -1,2 +1,3 @@", .old_no = 0, .new_no = 0, .hunk = 0 },
+        .{ .kind = .context, .text = "a", .old_no = 1, .new_no = 1, .hunk = 0 },
+        .{ .kind = .addition, .text = "A", .old_no = 0, .new_no = 2, .hunk = 0 },
+        .{ .kind = .context, .text = "b", .old_no = 2, .new_no = 3, .hunk = 0 },
+        .{ .kind = .hunk_header, .text = "@@ -10,2 +11,3 @@", .old_no = 0, .new_no = 0, .hunk = 1 },
+        .{ .kind = .context, .text = "j", .old_no = 10, .new_no = 11, .hunk = 1 },
+        .{ .kind = .addition, .text = "J", .old_no = 0, .new_no = 12, .hunk = 1 },
+        .{ .kind = .context, .text = "k", .old_no = 11, .new_no = 13, .hunk = 1 },
+    };
+    const file: FileDiff = .{ .path = "f", .old_path = "f", .status = .modified, .lines = &lines, .hunk_count = 2, .binary = false };
+    const both = [_]bool{ false, false, true, false, false, false, true, false };
+    const p = (try patchForPicked(std.testing.allocator, file, &both, false)).?;
+    defer std.testing.allocator.free(p);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, p, "diff --git"));
+    try std.testing.expect(std.mem.endsWith(u8, p, "@@ -1,2 +1,3 @@\n a\n+A\n b\n@@ -10,2 +11,3 @@\n j\n+J\n k\n"));
+
+    // Only the second: nothing before it moves it.
+    const second = [_]bool{ false, false, false, false, false, false, true, false };
+    const q = (try patchForPicked(std.testing.allocator, file, &second, false)).?;
+    defer std.testing.allocator.free(q);
+    try std.testing.expect(std.mem.endsWith(u8, q, "@@ -10,2 +10,3 @@\n j\n+J\n k\n"));
+
+    const none: [8]bool = @splat(false);
+    try std.testing.expectEqual(@as(?[]u8, null), try patchForPicked(std.testing.allocator, file, &none, false));
+}
+
 /// "@@ -12,7 +12,8 @@ fn x" -> 12, 12. A missing count is git's way of saying 1.
 fn parseHunkStarts(header: []const u8) ?[2]u32 {
     var it = std.mem.tokenizeScalar(u8, header, ' ');
