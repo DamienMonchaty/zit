@@ -6800,7 +6800,7 @@ test "a repository's own settings are written to its config and read back" {
     try std.testing.expectEqual(@as(?[]u8, null), tab_strip.command_error);
 }
 
-test "a summary typed past 72 goes on in the description, and says so" {
+test "a summary stops at 72 characters, the description left alone" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;
     defer resetUiGlobals();
@@ -6818,14 +6818,19 @@ test "a summary typed past 72 goes on in the description, and says so" {
     defer dialog_views.closeRepo();
     try dvui.testing.settle(frameArrowCursor);
 
-    // Key by key, as it is typed: the move happens mid-word, and the rest of
-    // the word follows it into the description.
+    // Key by key, as it is typed: what comes past 72 is not taken.
     try clickAt(try tagCenter("commit_summary"));
     for ("Settings for this repository, and a file opened in your editor of choice today") |ch| try typeText(&.{ch});
     try dvui.testing.settle(frameArrowCursor);
-    try std.testing.expectEqualStrings("Settings for this repository, and a file opened in your editor of choice", app.commit_summary.items);
-    try std.testing.expectEqualStrings("today", app.commit_description.items);
-    try std.testing.expect(commit_view.summary_moved);
+    try std.testing.expectEqualStrings("Settings for this repository, and a file opened in your editor of choice", app.commit_summary.items[0..72]);
+    try std.testing.expectEqual(@as(usize, 72), app.commit_summary.items.len);
+    try std.testing.expectEqualStrings("", app.commit_description.items);
+
+    // Accents count as one character each, not as their two bytes.
+    app.commit_summary.clearRetainingCapacity();
+    for (0..80) |_| try typeText("é");
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(@as(usize, 72), std.unicode.utf8CountCodepoints(app.commit_summary.items) catch 0);
     try std.testing.expect(dvui.tagGet("commit:drop_stop") == null);
 
     // A full stop is pointed out, and dropped in a click.

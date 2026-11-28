@@ -29,36 +29,61 @@ const COMMIT_TYPES = [_][]const u8{ "feat", "fix", "refactor", "perf", "docs", "
 const SUMMARY_SOFT = 50;
 const SUMMARY_HARD = 72;
 
-/// Where a summary longer than `limit` is cut: at its last space before
-/// the limit, or at the limit for one long word. Null when it fits.
-fn summaryCut(summary: []const u8, limit: usize) ?usize {
-    if (summary.len <= limit) return null;
-    const space = std.mem.lastIndexOfScalar(u8, summary[0 .. limit + 1], ' ') orelse return limit;
-    return if (space == 0) limit else space;
+/// Characters, not bytes: an accent is one column in a log, not two.
+fn columns(text: []const u8) usize {
+    return std.unicode.utf8CountCodepoints(text) catch text.len;
 }
 
-/// The summary's last overflow went to the description: said under it
-/// until the summary is emptied — committed, or cleared.
-pub var summary_moved = false;
+/// The summary line's length as git will get it, prefix and all.
+fn summaryColumns() usize {
+    return if (commitSummaryLine(dvui.currentWindow().arena())) |line| columns(line) else |_| columns(app.commit_summary.items);
+}
+
+/// How many characters the summary itself may hold: 72 less the prefix the
+/// settings add — the type, the scope, the ticket.
+fn summaryRoom() usize {
+    const prefix = summaryColumns() -| columns(std.mem.trim(u8, app.commit_summary.items, " "));
+    return @max(20, SUMMARY_HARD -| prefix);
+}
+
+/// The summary held to `room` characters, cut on a character's boundary:
+/// what a paste or a longer prefix pushed past it is dropped.
+fn clampSummary(room: usize) void {
+    const items = app.commit_summary.items;
+    var view = std.unicode.Utf8View.init(items) catch return;
+    var it = view.iterator();
+    var n: usize = 0;
+    while (it.nextCodepointSlice()) |_| {
+        n += 1;
+        if (n == room) {
+            if (it.i < items.len) app.commit_summary.shrinkRetainingCapacity(it.i);
+            return;
+        }
+    }
+}
+
+test "a summary is held to its room, on a character's boundary" {
+    app.gpa = std.testing.allocator;
+    defer app.commit_summary.clearAndFree(app.gpa);
+    try app.commit_summary.appendSlice(app.gpa, "éééé");
+    clampSummary(2);
+    try std.testing.expectEqualStrings("éé", app.commit_summary.items);
+    clampSummary(5);
+    try std.testing.expectEqualStrings("éé", app.commit_summary.items);
+}
 
 /// What git's conventions say of the summary, said rather than done behind
-/// its back: where its overflow went, a full stop to drop, a length that
-/// reads long in a log.
+/// its back: a full stop to drop, a length that reads long in a log.
 fn summaryNotes() void {
     const summary = std.mem.trim(u8, app.commit_summary.items, " ");
-    if (summary.len == 0) {
-        summary_moved = false;
-        return;
-    }
-    const line_len = if (commitSummaryLine(dvui.currentWindow().arena())) |line| line.len else |_| summary.len;
-    if (summary_moved) summaryNote(0, dvui.entypo.info_with_circle, style.accent(), "Past 72 characters: the rest went on in the description.").deinit();
+    if (summary.len == 0) return;
     if (summary[summary.len - 1] == '.') {
         var line = summaryNote(1, dvui.entypo.warning, style.get().orange, "A summary ends without a full stop.");
         defer line.deinit();
         if (dialog_views.linkButtonTagged(@src(), "Remove it", style.get().orange, "commit:drop_stop")) {
             app.commit_summary.shrinkRetainingCapacity(std.mem.trimEnd(u8, app.commit_summary.items, ". ").len);
         }
-    } else if (line_len > SUMMARY_SOFT and !summary_moved) {
+    } else if (summaryColumns() > SUMMARY_SOFT) {
         summaryNote(2, dvui.entypo.light_bulb, style.textFaint(), "Under 50 characters reads best in a log.").deinit();
     }
 }
@@ -72,36 +97,6 @@ fn summaryNote(id: usize, icon: []const u8, hue: dvui.Color, text: []const u8) *
     return line;
 }
 
-/// A summary past 72 columns — its prefix counted, the type or the ticket
-/// the settings add — moved past its last word that fits to the head of
-/// the description. True when something moved.
-fn overflowSummary() bool {
-    const summary = app.commit_summary.items;
-    const line_len = if (commitSummaryLine(dvui.currentWindow().arena())) |line| line.len else |_| summary.len;
-    const prefix = line_len -| std.mem.trim(u8, summary, " ").len;
-    const cut = summaryCut(summary, @max(20, SUMMARY_HARD -| prefix)) orelse return false;
-    const rest = std.mem.trim(u8, summary[cut..], " ");
-    var next: std.ArrayList(u8) = .empty;
-    next.appendSlice(app.gpa, rest) catch return false;
-    if (app.commit_description.items.len > 0) {
-        next.append(app.gpa, '\n') catch {};
-        next.appendSlice(app.gpa, app.commit_description.items) catch {};
-    }
-    app.commit_description.deinit(app.gpa);
-    app.commit_description = next;
-    app.commit_summary.shrinkRetainingCapacity(std.mem.trimEnd(u8, summary[0..cut], " ").len);
-    return true;
-}
-
-test "a summary past 72 is cut at its last word that fits" {
-    const long = "Settings for this repository, and a file opened in your editor of choice today";
-    try std.testing.expect(long.len > 72);
-    const cut = summaryCut(long, 72).?;
-    try std.testing.expectEqualStrings("Settings for this repository, and a file opened in your editor of choice", long[0..cut]);
-    try std.testing.expect(summaryCut("short", 72) == null);
-    // One word longer than the limit: cut at the limit.
-    try std.testing.expectEqual(@as(?usize, 5), summaryCut("abcdefghij", 5));
-}
 const BODY_WIDTH = 72;
 
 /// The ticket a branch is named after — its first `ABC-123`: two or more
@@ -2146,7 +2141,7 @@ fn commitBox() void {
         // The length of the line git will get, prefix and all: 50 is the
         // convention, 72 where most tools start cutting.
         if (app.commit_summary.items.len > 0) {
-            const n = if (commitSummaryLine(dvui.currentWindow().arena())) |line| line.len else |_| app.commit_summary.items.len;
+            const n = summaryColumns();
             dvui.label(@src(), "{d}", .{n}, .{
                 .font = style.tiny(),
                 .color_text = .{ .color = if (n > SUMMARY_HARD) style.get().red else if (n > SUMMARY_SOFT) style.get().yellow else style.textFaint() },
@@ -2194,35 +2189,18 @@ fn commitBox() void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
         defer row.deinit();
         commitTypeMenu(@src());
-        _ = commitField(@src(), &app.commit_scope, "scope", false, 0, "commit_scope");
+        _ = commitField(@src(), &app.commit_scope, "scope", false, 0, "commit_scope", 8192);
         scopeMenu(@src());
     }
-    _ = commitField(@src(), &app.commit_summary, "Commit summary", false, 0, "commit_summary");
-    const description_field = commitField(@src(), &app.commit_description, "Description (optional)", true, 52, "commit_description");
-    // Past 72 the summary goes on in the description, the typing with it.
-    if (overflowSummary()) {
-        summary_moved = true;
-        dvui.focusWidget(description_field, null, null);
-        dvui.refresh(null, @src(), null);
-    }
+    // Held at 72 characters, its prefix counted: the field takes no more
+    // once full. Its limit is in bytes, so one character's worth is up to 4;
+    // what a paste brings past the room is dropped right after.
+    const room = summaryRoom();
+    const left = room -| columns(app.commit_summary.items);
+    _ = commitField(@src(), &app.commit_summary, "Commit summary", false, 0, "commit_summary", app.commit_summary.items.len + 4 * left);
+    clampSummary(room);
+    _ = commitField(@src(), &app.commit_description, "Description (optional)", true, 52, "commit_description", 8192);
     summaryNotes();
-
-    // What the settings add, shown before it is committed rather than found
-    // in the log afterwards.
-    if (app.commit_summary.items.len > 0) {
-        if (commitSummaryLine(dvui.currentWindow().arena())) |line| {
-            if (!std.mem.eql(u8, line, std.mem.trim(u8, app.commit_summary.items, " "))) {
-                dvui.label(@src(), "→ {s}", .{line}, .{
-                    .font = style.tiny(),
-                    .color_text = .{ .color = style.textFaint() },
-                    .expand = .horizontal,
-                    .max_size_content = .width(0),
-                    .margin = .{ .h = style.space.sm },
-                    .padding = dvui.Rect.all(0),
-                });
-            }
-        } else |_| {}
-    }
 
     coAuthorChips();
 
@@ -2291,6 +2269,7 @@ fn commitField(
     multiline: bool,
     height: f32,
     tag: []const u8,
+    limit: usize,
 ) dvui.Id {
     var field = dvui.box(src, .{}, .{
         .expand = .horizontal,
@@ -2305,7 +2284,7 @@ fn commitField(
     defer field.deinit();
 
     const te = dialog_views.textField(@src(), .{
-        .text = .{ .array_list = .{ .backing = backing, .allocator = app.gpa, .limit = 8192 } },
+        .text = .{ .array_list = .{ .backing = backing, .allocator = app.gpa, .limit = limit } },
         .placeholder = placeholder,
         .multiline = multiline,
         .break_lines = multiline,
