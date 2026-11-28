@@ -623,6 +623,7 @@ fn remoteRow(src: std.builtin.SourceLocation, entry: git.Remote, id: usize) void
     const hover = row_rect.contains(dvui.currentWindow().mouse_pt);
     if (hover) row_rect.fill(.{}, .{ .color = .{ .color = style.rowHover() }, .fade = 0 });
 
+    pr_create.rowIcon(dvui.entypo.cloud, style.textMuted());
     dvui.label(@src(), "{s}", .{entry.name}, .{
         .font = style.small(),
         .color_text = .{ .color = style.text() },

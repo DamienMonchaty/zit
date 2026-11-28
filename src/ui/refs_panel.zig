@@ -236,6 +236,7 @@ pub fn fittedWidth(body_w: f32) f32 {
             }
         }
     }
-    const tail: f32 = 56;
+    // The line's icon before the name, what it ends with after.
+    const tail: f32 = 11 + style.space.sm + 56;
     return @min(rebase_view.SIDE_TEXT_X + widest + tail + rebase_view.SIDE_RIGHT, body_w - pr_editor.DETAIL_FOLD_W - 1);
 }

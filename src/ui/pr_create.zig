@@ -617,6 +617,16 @@ fn createRequest() void {
     if (!pr_creating) pr_new_open = false;
 }
 
+/// What a sidebar line is, as an icon before its name: a branch, a tag, a
+/// stash… as GitKraken and GitComet mark them.
+pub fn rowIcon(icon: []const u8, ink: dvui.Color) void {
+    dvui.icon(@src(), "row_icon", icon, .{ .fill_color = .{ .color = ink } }, .{
+        .min_size_content = .{ .w = 11, .h = 11 },
+        .gravity_y = 0.5,
+        .margin = .{ .w = style.space.sm },
+    });
+}
+
 /// One open request: its number and title, and the two things to do with one
 /// from here — check it out, or read it on the host.
 pub fn requestRow(src: std.builtin.SourceLocation, entry: pr.Request, id: usize) void {
@@ -629,6 +639,7 @@ pub fn requestRow(src: std.builtin.SourceLocation, entry: pr.Request, id: usize)
     });
     defer row.deinit();
 
+    rowIcon(dvui.entypo.merge, if (entry.draft) style.textFaint() else style.accent());
     dvui.label(@src(), "#{d}", .{entry.number}, .{
         .font = style.smallBold(),
         .color_text = .{ .color = if (entry.draft) style.textFaint() else style.accent() },
@@ -667,6 +678,7 @@ pub fn issueRow(src: std.builtin.SourceLocation, entry: pr.Issue, id: usize) voi
     });
     defer row.deinit();
 
+    rowIcon(dvui.entypo.info_with_circle, style.get().green);
     dvui.label(@src(), "#{d}", .{entry.number}, .{
         .font = style.smallBold(),
         .color_text = .{ .color = style.get().green },
@@ -716,6 +728,7 @@ pub fn worktreeRow(src: std.builtin.SourceLocation, entry: git.Worktree, id: usi
     const hover = row_rect.contains(dvui.currentWindow().mouse_pt);
     if (hover) row_rect.fill(.{}, .{ .color = .{ .color = style.rowHover() }, .fade = 0 });
 
+    rowIcon(dvui.entypo.folder, style.textMuted());
     dvui.label(@src(), "{s}", .{entry.name}, .{
         .font = style.small(),
         .color_text = .{ .color = style.text() },
@@ -793,6 +806,7 @@ pub fn stashRow(src: std.builtin.SourceLocation, entry: git.Stash, id: usize) vo
     const hover = row_rect.contains(dvui.currentWindow().mouse_pt);
     if (hover) row_rect.fill(.{}, .{ .color = .{ .color = style.rowHover() }, .fade = 0 });
 
+    rowIcon(dvui.entypo.archive, style.textMuted());
     dvui.label(@src(), "{s}", .{entry.message}, .{
         .font = style.small(),
         .color_text = .{ .color = style.textMuted() },
@@ -932,6 +946,7 @@ pub fn refRow(src: std.builtin.SourceLocation, ref: git.Ref, id: usize) bool {
 
         // Listed under its remote, so the remote's name would only repeat it.
         const shown = if (ref.kind == .remote) github_actions.splitRemoteRef(ref.name).branch else ref.name;
+        rowIcon(if (ref.kind == .tag) dvui.entypo.tag else dvui.entypo.flow_branch, if (ref.head) style.accent() else if (out_of_graph or stale) style.textFaint() else style.textMuted());
         dvui.label(@src(), "{s}", .{shown}, .{
             .font = if (ref.head) style.smallBold() else style.small(),
             .color_text = .{ .color = if (out_of_graph or stale) style.textFaint() else if (ref.head) style.text() else style.textMuted() },
