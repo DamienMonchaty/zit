@@ -1015,7 +1015,13 @@ fn compareDetail() void {
             .color_border = .{ .color = style.border() },
         });
         defer head.deinit();
-        panelTitle("Comparing", null, null);
+        // A line of its own: centred on the column, as panelTitle centres
+        // its words, it sat over the label under it.
+        {
+            var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+            defer line.deinit();
+            panelTitle("Comparing", null, null);
+        }
         dvui.label(@src(), "{s}", .{app.compare_label}, .{
             .font = style.title(),
             .color_text = .{ .color = style.text() },
