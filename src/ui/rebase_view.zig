@@ -1504,6 +1504,14 @@ pub fn diffLineRow(
 
     if (pickable and dvui.clicked(box.data(), .{})) togglePicked(line_index.?, file.lines.len);
 
+    // A changed line's edge in its colour, as VS Code and GitKraken mark
+    // them: the change is seen down the left of the view without reading.
+    if (line.kind == .addition or line.kind == .deletion) {
+        const rs = box.data().borderRectScale();
+        (dvui.Rect.Physical{ .x = rs.r.x, .y = rs.r.y, .w = 3 * rs.s, .h = rs.r.h })
+            .fill(.{}, .{ .color = .{ .color = if (line.kind == .addition) style.success() else style.danger() }, .fade = 0 });
+    }
+
     lineNumber(@src(), line.old_no);
     lineNumber(@src(), line.new_no);
     codeLine(file, line_index orelse indexOfLine(file, line));
@@ -1549,7 +1557,15 @@ pub fn codeLine(file: git.FileDiff, index: usize) void {
         .deletion => style.danger(),
         else => style.textFaint(),
     };
-    dvui.label(@src(), "{s}", .{git.linePrefix(line.kind)}, .{ .font = style.code(), .color_text = .{ .color = sign_color }, .gravity_y = 0.5, .padding = dvui.Rect.all(0) });
+    // The sign in a column of its own, apart from the code it marks.
+    dvui.label(@src(), "{s}", .{git.linePrefix(line.kind)}, .{
+        .font = style.code(),
+        .color_text = .{ .color = sign_color },
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = style.code().textSize("+").w },
+        .margin = .{ .w = style.space.sm },
+        .padding = dvui.Rect.all(0),
+    });
 
     var tokens_buf: [128]syntax.Token = undefined;
     var tokens = syntax.tokenize(syntax.langOf(file.path), text, &tokens_buf);
