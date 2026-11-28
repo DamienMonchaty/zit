@@ -168,8 +168,17 @@ back the first one. Sorting by time alone would not stream either:
 libgit2 walks everything first for any order but none (`revwalk.c`,
 `limited`) — this said it would stream, until the code was read
 (2026-11-01). And no order at all would put a commit dated before its
-parent (clock skew) first and break the lanes. Open: a topological order
-bounded to the commits shown, worked out by Zit.
+parent (clock skew) first and break the lanes.
+
+**Done (2026-11-28):** Zit walks it itself — newest first by a queue on
+commit time, stopping at the 5,000 shown — then puts those 5,000 in
+topological order among themselves, the walk's order breaking ties
+(`dateOrder`, `topoWithin`). git/git's history read, three runs:
+**934.6 → 10.4–11.0 ms**. The order is the one it replaces: its 5,000
+commits are `git rev-list --date-order`'s first 5,000, every one in the
+same place. A commit dated before its parent still goes above it (a test).
+The author filter keeps libgit2's walk: joining the kept commits up relies
+on its order, over up to 400,000 commits.
 
 ## Bench, 2026-10-28
 
@@ -565,9 +574,9 @@ code: where each line stands. *Done* points at its section above.
 | SIMD after a benchmark | Measured, not needed |
 | Allocator change on the hot path, measured | Done — the `mmap` threshold |
 
-Still open, from before: a topological order bounded to the commits shown
-(git/git opens in ~1 s), and the author pictures of a new repository
-spread over its first minute.
+Still open, from before: the author pictures of a new repository spread
+over its first minute. (The bounded topological order is done: see *Bench,
+2026-10-29: git/git*.)
 
 **The features of 2026-11-28** (sidebar fill and icons, group drag, line
 picks across hunks, conflict line picks, multi-branch rebase, review
