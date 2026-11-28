@@ -27,6 +27,7 @@ const github_connect = @import("github/github_connect.zig");
 const pr_list = @import("ui/pr_list.zig");
 const pr_conversation = @import("ui/pr_conversation.zig");
 const pr_editor = @import("ui/pr_editor.zig");
+const refs_panel = @import("ui/refs_panel.zig");
 const pr_create = @import("ui/pr_create.zig");
 const app = @import("main.zig");
 
@@ -5802,6 +5803,40 @@ test "a hidden branch leaves the graph with its remote copy, and a hidden tag's 
     try dvui.testing.settle(frameArrowCursor);
     try std.testing.expect(findCommit("base") != null);
     try expectNoTag("ref:v1");
+}
+
+test "a double-click on the sidebar's seam fits it to the longest branch name" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+    diff_view.section_collapsed = @splat(false);
+    const before = app.sidebar_split;
+    defer app.sidebar_split = before;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    try expectGit(dir, &.{ "branch", "feature/a-branch-name-long-enough-to-be-cut-in-a-narrow-sidebar" });
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    try dvui.testing.settle(frameArrowCursor);
+
+    const filter = try tagRect("sidebar_filter");
+    // The body spans the window from its left edge, at scale 1 here.
+    const seam_x = pr_editor.body_width * app.sidebar_split;
+    try doubleClickAt(.{ .x = seam_x, .y = filter.y + 200 });
+    const fitted = refs_panel.fittedWidth();
+    try std.testing.expectApproxEqAbs(fitted, pr_editor.body_width * app.sidebar_split, 1);
+    try std.testing.expect(app.sidebar_split > before);
 }
 
 test "the sidebar's eyes hide one ref or a whole section, and its ⋯ opens the menu" {

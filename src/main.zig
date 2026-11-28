@@ -1366,6 +1366,11 @@ pub fn appFrame() !dvui.App.Result {
         }, .{ .expand = .both, .background = false });
         defer split.deinit();
         pr_editor.body_width = split.data().contentRect().w;
+        // A double-click on the seam fits the sidebar to its names.
+        if (pr_editor.leftShown() and seamDoubleClicked(split)) {
+            sidebar_split = std.math.clamp(refs_panel.fittedWidth() / @max(1, pr_editor.body_width), 0.08, 0.5);
+            dvui.refresh(null, @src(), null);
+        }
 
         if (pr_editor.leftShown() and split.showFirst()) refs_panel.sidebarPane();
         if (split.showSecond()) contentPane();
@@ -1391,6 +1396,18 @@ pub fn appFrame() !dvui.App.Result {
 
     showWindowOnce();
     return .ok;
+}
+
+/// A second press on `split`'s seam soon after a first. The paned widget
+/// takes the presses itself, to drag, so they are read from the frame's
+/// events: one on the seam is one the widget took.
+fn seamDoubleClicked(split: *dvui.PanedWidget) bool {
+    for (dvui.events()) |*e| {
+        if (e.evt != .mouse or e.evt.mouse.action != .press or !e.evt.mouse.button.pointer()) continue;
+        if (split.mouse_dist > 2) continue;
+        if (rebase_view.isDoubleClick(split.data().id)) return true;
+    }
+    return false;
 }
 
 var window_shown = false;

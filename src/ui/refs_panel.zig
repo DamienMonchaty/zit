@@ -173,3 +173,38 @@ fn conflictFileRow(id: usize, path: []const u8) void {
     }
     if (bw.clicked()) app.selectChange(path, .unstaged);
 }
+
+/// The sidebar's width that shows every name in its open sections whole:
+/// branches, remotes and their branches, tags, worktrees, and the section
+/// titles. Stash messages and request titles are sentences, cut as before.
+/// Room is kept for what a line ends with — a pin, ahead and behind.
+pub fn fittedWidth() f32 {
+    const font = style.small();
+    var widest: f32 = 0;
+    for (std.enums.values(diff_view.Section)) |section| {
+        widest = @max(widest, style.smallBold().textSize(section.title()).w);
+    }
+    if (app.history) |h| {
+        for (std.enums.values(diff_view.Section)) |section| {
+            if (diff_view.section_collapsed[@backingInt(section)] and !rebase_view.sidebarFiltering()) continue;
+            switch (section) {
+                .remotes => {
+                    for (h.remotes) |r| widest = @max(widest, font.textSize(r.name).w);
+                    for (h.refs) |ref| if (ref.kind == .remote and rebase_view.sidebarMatches(ref.name)) {
+                        widest = @max(widest, rebase_view.SIDE_NEST + font.textSize(github_actions.splitRemoteRef(ref.name).branch).w);
+                    };
+                },
+                .worktrees => for (h.worktrees) |wt| {
+                    widest = @max(widest, font.textSize(wt.name).w);
+                },
+                else => if (section.refKind()) |kind| for (h.refs) |ref| {
+                    if (ref.kind != kind or !rebase_view.sidebarMatches(ref.name)) continue;
+                    const f = if (ref.head) style.smallBold() else font;
+                    widest = @max(widest, f.textSize(ref.name).w);
+                },
+            }
+        }
+    }
+    const tail: f32 = 56;
+    return rebase_view.SIDE_TEXT_X + widest + tail + rebase_view.SIDE_RIGHT;
+}
