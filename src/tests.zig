@@ -5805,6 +5805,45 @@ test "a hidden branch leaves the graph with its remote copy, and a hidden tag's 
     try expectNoTag("ref:v1");
 }
 
+test "the pull requests and issues sections wait for a GitHub account" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+
+    const host = pr.host;
+    defer pr.host = host;
+    pr.host = .github;
+    defer window_chrome.forgetMe();
+
+    // On GitHub, signed out: neither section.
+    window_chrome.me_loaded = true;
+    window_chrome.me_gh.clearRetainingCapacity();
+    try dvui.testing.settle(frameArrowCursor);
+    try expectNoTag("section:PULL REQUESTS");
+    try expectNoTag("section:ISSUES");
+
+    // Connected as someone: both.
+    try window_chrome.me_gh.appendSlice(app.gpa, "octocat");
+    try dvui.testing.settle(frameArrowCursor);
+    _ = try tagRect("section:PULL REQUESTS");
+    _ = try tagRect("section:ISSUES");
+}
+
 test "a double-click on the sidebar's seam fits it to the longest branch name" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

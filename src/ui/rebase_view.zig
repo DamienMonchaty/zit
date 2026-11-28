@@ -175,8 +175,13 @@ pub fn isDoubleClick(id: dvui.Id) bool {
 
 /// One fold-away group of refs. Returns the ref the user asked to check out.
 pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Section, id: usize) ?git.Ref {
-    // Only on a host that has them.
-    if ((section == .pulls or section == .issues) and pr.host == .none) return null;
+    // Only on a host that has them, and once connected to it as someone:
+    // signed out, there is nothing to list.
+    if (section == .pulls or section == .issues) {
+        if (pr.host == .none) return null;
+        window_chrome.loadMe();
+        if (window_chrome.me_gh.items.len == 0) return null;
+    }
     const collapsed = &diff_view.section_collapsed[@backingInt(section)];
 
     const count: usize = blk: {
