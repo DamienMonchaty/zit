@@ -960,14 +960,17 @@ pub fn refRow(src: std.builtin.SourceLocation, ref: git.Ref, id: usize) bool {
     const clicked = bw.clicked();
     if (clicked) pr_editor.revealInGraph(ref.target);
     const activated = ref.kind != .tag and clicked and rebase_view.isDoubleClick(bw.data().id);
-    if (bw.hovered() and ref.time > 0) {
+    if (bw.hovered()) {
         var when: [32]u8 = undefined;
         // Right of the whole line, past the sidebar's edge: right of the name
-        // alone it sat on the ⋯ the hover had just brought up.
-        dvui.tooltip(@src(), .{ .active_rect = line_rect, .position = .horizontal, .delay = 500_000 }, "Last commit {s}", .{search_view.relativeTime(&when, ref.time)}, .{
-            .font = style.small(),
-            .id_extra = id,
-        });
+        // alone it sat on the ⋯ the hover had just brought up. The full name
+        // first: a narrow sidebar cuts it.
+        const tip: dvui.FloatingTooltipWidget.InitOptions = .{ .active_rect = line_rect, .position = .horizontal, .delay = 500_000 };
+        const tip_opts: dvui.Options = .{ .font = style.small(), .id_extra = id };
+        if (ref.time > 0)
+            dvui.tooltip(@src(), tip, "{s}\nLast commit {s}", .{ ref.name, search_view.relativeTime(&when, ref.time) }, tip_opts)
+        else
+            dvui.tooltip(@src(), tip, "{s}", .{ref.name}, tip_opts);
     }
     bw.deinit();
 
