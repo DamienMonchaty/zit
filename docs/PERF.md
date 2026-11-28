@@ -514,6 +514,72 @@ Measured on Windows (i7-1185G7) before changing any:
   to be kept in step with every history read; left, as the search's
   filtering was.
 
+## The checklist, line by line (2026-11-28)
+
+A general optimisation checklist gone through against this file and the
+code: where each line stands. *Done* points at its section above.
+
+| Line | Where it stands |
+|---|---|
+| Measure, never suppose; RSS in `status`, ticks in `stat`, Private_Dirty | Done — *Method*, `scripts/measure.sh` |
+| Written ceilings, checked before a delivery | Done — *Ceilings* |
+| Write down what failed, with numbers | Done — *Tried and not kept*, *Wrong, measured* |
+| A bench command comparing two variants | Done — `zig build bench -- --save/--vs` |
+| Release builds without safety checks tested | Done — *Method* step 4 |
+| ReleaseFast/Small per dependency | Done — SDL, FreeType, mbedtls ReleaseSmall; Zit ReleaseSafe on purpose |
+| Strip, no unwind tables, `-Dtrace` | Done — *Binary size* |
+| Cut dependencies' options | Done — FreeType kept on measure (stb_truetype drew worse) |
+| Only the resources used | Done — Adwaita's fonts out |
+| Unstable sorts where the order is total | Done |
+| Fewer generics / `inline for` | Done — measured, little there |
+| Measure each "smaller" idea | Done — LTO grew the binary |
+| Size by symbol | Done — *Binary size* |
+| Graphics backend measured first | Done — GPU, Vulkan, OpenGL; D3D12 on Windows |
+| Big temporaries through the OS | Done — fixed `mmap` threshold |
+| Compact long-lived arenas | Done — the history's arena |
+| Per-thread cost | Done — TLS, Windows stacks |
+| Not in RAM what can live on disk | Done — undo is the reflog |
+| Grow big buffers without leaving old ones | Done — lists grow on the heap, copied once |
+| Compress what is rarely read | Not needed — a pick's undo keeps the span it changed |
+| Bound what grows with use | Done — output, history, requests, diffs, picks |
+| Give the frame arena back past a threshold | Measured, not needed: 14 KB a frame, 480 KB for the LIFO one, in the views used most; dvui keeps 90 % of that |
+| Free buffers unused for N frames | As above |
+| Allocate to the real need (decompression) | Not applicable — no decompression in Zit; curl's, pictures capped at 1 MB |
+| No allocation per frame at rest, counted | Done — a test |
+| Leaks in tests, open and close all several times | Done — a test |
+| Know the floor | Done — 16 MB dirty with no repository |
+| Event-driven loop | Done — *Idle, taken apart again* |
+| No continuous animation, no vsync | Done |
+| A test failing on frames in a loop | Done — the sweep test, and `settle` fails at 100 |
+| One wake-up a frame from other threads | Done — `wakeUi` |
+| Writes delayed, backed off | Done — 400 ms, then 0.4 → 60 s |
+| Only what is visible built | Done — graph, sidebar, diffs, lists |
+| Cache what changes with its inputs | Done where it paid |
+| Don't restart from the document's start | Done — the lexer runs on lines shown |
+| Only the active element | Done |
+| Compare in place | Done — `sameDiff` |
+| An index once a frame | Done — the sets |
+| Don't cache what costs µs | Done — the search, the refs by commit |
+| Hunt O(n²) | Done — *Quadratic, measured* |
+| Vectorised std primitives | Done |
+| SIMD after a benchmark | Measured, not needed |
+| Allocator change on the hot path, measured | Done — the `mmap` threshold |
+
+Still open, from before: a topological order bounded to the commits shown
+(git/git opens in ~1 s), and the author pictures of a new repository
+spread over its first minute.
+
+**The features of 2026-11-28** (sidebar fill and icons, group drag, line
+picks across hunks, conflict line picks, multi-branch rebase, review
+comments, focus mode, SSH keys) measured on the 23-commit demo repository,
+`scripts/measure.sh`, 20 s idle, alternated with the build before them:
+lowest runs 0.05 % idle CPU and 0.8 wake-ups a second both, RSS 30–34 MB,
+Private_Dirty 16–18 MB. Single runs of either build read 4–14 % while the
+desktop was in use — the "a mouse crossing it only ever adds" of *Method*.
+A temporary test hovered every 40 px of the window, sections folded, one
+open, all open, and found no spot where frames go on. Binary: 7,574,376 →
+7,679,592 bytes (+1.4 %).
+
 ## Wrong, measured
 
 - **"Zit burns 20–50 % CPU when idle."** 17.8 % then 49.5 % in the first two
