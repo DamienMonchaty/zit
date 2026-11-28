@@ -174,27 +174,13 @@ pub fn isDoubleClick(id: dvui.Id) bool {
 }
 
 /// One fold-away group of refs. Returns the ref the user asked to check out.
-pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Section, id: usize) ?git.Ref {
-    // Only on a host that has them, and once connected to it as someone:
-    // signed out, there is nothing to list.
-    if (section == .pulls or section == .issues) {
-        if (pr.host == .none) return null;
-        window_chrome.loadMe();
-        if (window_chrome.me_gh.items.len == 0) return null;
-    }
+/// `fill`: the height its list takes whatever it holds — the one section
+/// open, taking what the others' headers leave so they sit at the bottom.
+pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Section, id: usize, fill: ?f32) ?git.Ref {
+    if (!sectionListed(section)) return null;
     const collapsed = &diff_view.section_collapsed[@backingInt(section)];
 
-    const count: usize = blk: {
-        const h = app.history orelse break :blk 0;
-        break :blk switch (section) {
-            .stashes => h.stashes.len,
-            .remotes => h.remotes.len,
-            .worktrees => h.worktrees.len,
-            .pulls => pr.list.len,
-            .issues => pr.issues.len,
-            else => h.refCount(section.refKind().?),
-        };
-    };
+    const count = sectionCount(section);
 
     // The header, as GitComet draws its sections': a chevron, the section's
     // icon and its name in the text's own colour, a line over it parting it
@@ -282,7 +268,7 @@ pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Sectio
     // on what it held last frame — a scroll area takes no height from what
     // it holds.
     const si = &section_scroll[@backingInt(section)];
-    const height = @min(SECTION_MAX_H, si.virtual_size.h);
+    const height = if (fill) |f| @max(style.side_row, f) else @min(SECTION_MAX_H, si.virtual_size.h);
     var list = dvui.scrollArea(@src(), .{ .scroll_info = si }, .{
         .id_extra = id,
         .expand = .horizontal,
@@ -292,8 +278,31 @@ pub fn sidebarSection(src: std.builtin.SourceLocation, section: diff_view.Sectio
     });
     const chosen = sectionRows(section, id, h, si);
     list.deinit();
-    if (@min(SECTION_MAX_H, si.virtual_size.h) != height) dvui.refresh(null, @src(), null);
+    if (fill == null and @min(SECTION_MAX_H, si.virtual_size.h) != height) dvui.refresh(null, @src(), null);
     return chosen;
+}
+
+/// Whether the sidebar has `section` at all. Pull requests and issues only on
+/// a host that has them, and once connected to it as someone: signed out,
+/// there is nothing to list.
+pub fn sectionListed(section: diff_view.Section) bool {
+    if (section != .pulls and section != .issues) return true;
+    if (pr.host == .none) return false;
+    window_chrome.loadMe();
+    return window_chrome.me_gh.items.len > 0;
+}
+
+/// How many things `section` lists.
+pub fn sectionCount(section: diff_view.Section) usize {
+    const h = app.history orelse return 0;
+    return switch (section) {
+        .stashes => h.stashes.len,
+        .remotes => h.remotes.len,
+        .worktrees => h.worktrees.len,
+        .pulls => pr.list.len,
+        .issues => pr.issues.len,
+        else => h.refCount(section.refKind().?),
+    };
 }
 
 /// Whether any ref of `kind` is in the graph; null when there are none

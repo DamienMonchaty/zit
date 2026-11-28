@@ -5805,6 +5805,44 @@ test "a hidden branch leaves the graph with its remote copy, and a hidden tag's 
     try expectNoTag("ref:v1");
 }
 
+test "one section open: the folded ones below it go to the sidebar's bottom" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+
+    // All folded: the headers one under the other at the top.
+    try dvui.testing.settle(frameArrowCursor);
+    const folded = try tagRect("section:TAGS");
+    try std.testing.expect(folded.y < 400);
+
+    // Local open, alone: the tags' header, the last, at the bottom.
+    diff_view.section_collapsed[@backingInt(diff_view.Section.local)] = false;
+    try dvui.testing.settle(frameArrowCursor);
+    const pushed = try tagRect("section:TAGS");
+    try std.testing.expect(pushed.y > 600);
+    _ = try tagRect("section:REMOTES");
+
+    // A second one open: back to lists their own height.
+    diff_view.section_collapsed[@backingInt(diff_view.Section.tags)] = false;
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expect((try tagRect("section:TAGS")).y < 400);
+}
+
 test "the pull requests and issues sections wait for a GitHub account" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;

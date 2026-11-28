@@ -6,6 +6,7 @@ const window_chrome = @import("window_chrome.zig");
 const graph_view = @import("graph_view.zig");
 const diff_view = @import("diff_view.zig");
 const rebase_view = @import("rebase_view.zig");
+const commit_view = @import("commit_view.zig");
 const dialog_views = @import("dialog_views.zig");
 const github_actions = @import("../github/github_actions.zig");
 const github_connect = @import("../github/github_connect.zig");
@@ -72,7 +73,7 @@ fn refsSidebar() void {
     // them it is how anything is found, as in the "Branches:" menu.
     _ = dialog_views.searchField(@src(), &rebase_view.sidebar_filter, "Filter branches and tags…", "sidebar_filter", .{ .x = style.space.md, .y = style.space.sm, .w = style.space.md, .h = style.space.sm });
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &side_scroll }, .{
         .expand = .both,
         .background = false,
         .padding = dvui.Rect.all(0),
@@ -86,11 +87,38 @@ fn refsSidebar() void {
     // these refs point into.
     var chosen: ?git.Ref = null;
 
+    const fill = openSectionFill();
     for (std.enums.values(diff_view.Section), 0..) |section, i| {
-        if (rebase_view.sidebarSection(@src(), section, i)) |ref| chosen = ref;
+        const f = if (fill) |x| (if (x.section == section) x.height else null) else null;
+        if (rebase_view.sidebarSection(@src(), section, i, f)) |ref| chosen = ref;
     }
 
     if (chosen) |ref| github_actions.checkout(ref);
+}
+
+var side_scroll: dvui.ScrollInfo = .{};
+
+/// One section open and the rest folded: that one's list takes the height
+/// the headers leave, so the folded ones below it sit at the sidebar's
+/// bottom rather than straight under a short list. Null otherwise, and
+/// while filtering — that opens the sections it searches. Sized on the
+/// height the sidebar had last frame.
+fn openSectionFill() ?struct { section: diff_view.Section, height: f32 } {
+    if (rebase_view.sidebarFiltering() or side_scroll.viewport.h <= 0) return null;
+    var open: ?diff_view.Section = null;
+    var headers: f32 = 0;
+    for (std.enums.values(diff_view.Section)) |section| {
+        if (!rebase_view.sectionListed(section)) continue;
+        headers += commit_view.SECTION_HEAD_H;
+        if (diff_view.section_collapsed[@backingInt(section)]) continue;
+        if (open != null) return null;
+        open = section;
+    }
+    const section = open orelse return null;
+    // An empty one says so on a line of its own, with no list to stretch.
+    if (rebase_view.sectionCount(section) == 0) return null;
+    // A pixel short, so rounding never brings the sidebar's scroll bar up.
+    return .{ .section = section, .height = side_scroll.viewport.h - headers - 1 };
 }
 
 /// A merge or rebase under way, over the branches: what it is, how much is
