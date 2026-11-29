@@ -6272,7 +6272,7 @@ test "the pull requests and issues sections wait for a GitHub account" {
     _ = try tagRect("section:ISSUES");
 }
 
-test "a request or an issue opens in a tab of its own, its comment kept while another is shown" {
+test "an issue opens in the issues' view, read and answered in Zit" {
     app.gpa = std.testing.allocator;
     app.app_io = std.testing.io;
     defer resetUiGlobals();
@@ -6304,11 +6304,11 @@ test "a request or an issue opens in a tab of its own, its comment kept while an
     defer pr_create.freeIssue();
     diff_view.section_collapsed[@backingInt(diff_view.Section.issues)] = false;
 
+    const two = [_]pr.Issue{ listed[0], .{ .number = 8, .title = "Slow log", .author = "bob" } };
+    pr.issues = &two;
     try dvui.testing.settle(frameArrowCursor);
     try clickAt(try tagCenter("issue:7"));
-    try std.testing.expectEqual(app.View.item, app.active_view);
-    try std.testing.expectEqual(@as(usize, 1), pr_create.item_tabs.items.len);
-    try std.testing.expectEqualStrings("#7 Crash on open", pr_create.item_tabs.items[0].name);
+    try std.testing.expectEqual(app.View.issues, app.active_view);
     try std.testing.expectEqual(@as(?u32, 7), pr_create.issue_number);
     // Signed out in a test: nothing read, so what GitHub would answer is set.
     const comments = [_]pr.Note{.{ .author = "bob", .body = "Same here", .when = "2026-11-02T10:00:00Z" }};
@@ -6316,29 +6316,17 @@ test "a request or an issue opens in a tab of its own, its comment kept while an
     try dvui.testing.settle(frameArrowCursor);
     try clickAt(try tagCenter("issue:comment"));
     try typeText("half written");
-
-    // A request in a tab beside it; the issue's comment kept for its return.
-    pr_create.openItem(.request, 3, "Fix login");
-    try dvui.testing.settle(frameArrowCursor);
-    try std.testing.expectEqual(@as(usize, 2), pr_create.item_tabs.items.len);
-    try std.testing.expectEqual(@as(?u32, null), pr_create.issue_number);
-    try std.testing.expectEqualStrings("half written", pr_create.item_tabs.items[0].draft.items);
-    // Opened again: the same tab, not a second one.
-    pr_create.openItem(.issue, 7, "Crash on open");
-    try dvui.testing.settle(frameArrowCursor);
-    try std.testing.expectEqual(@as(usize, 2), pr_create.item_tabs.items.len);
     try std.testing.expectEqualStrings("half written", pr_create.issue_comment.items);
 
-    // Back to the repository's tab: the history, the tabs still there.
-    pr_create.closeItem(0);
-    try dvui.testing.settle(frameArrowCursor);
-    try std.testing.expectEqual(@as(usize, 1), pr_create.item_tabs.items.len);
-    try std.testing.expectEqual(app.View.item, app.active_view);
-    try std.testing.expectEqual(@as(?u32, 3), pr_list.pr_selected);
-    pr_create.closeItem(0);
-    try dvui.testing.settle(frameArrowCursor);
+    // Another picked in the list: its page, and the comment not carried to it.
+    try clickAt(try tagCenter("issue_row:8"));
+    try std.testing.expectEqual(@as(?u32, 8), pr_create.issue_number);
+    try std.testing.expect(pr.issue == null);
+    try std.testing.expectEqual(@as(usize, 0), pr_create.issue_comment.items.len);
+
+    // Esc: back to the history.
+    try pressFrame(.escape, .none);
     try std.testing.expectEqual(app.View.graph, app.active_view);
-    try std.testing.expectEqual(@as(?u32, null), pr_list.pr_selected);
 }
 
 // Windows sends AltGr as Ctrl+Alt: on a French or German keyboard, `@`,

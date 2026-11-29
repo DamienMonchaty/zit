@@ -16,7 +16,6 @@ const repo_io = @import("../core/repo_io.zig");
 const github_actions = @import("../github/github_actions.zig");
 const github_connect = @import("../github/github_connect.zig");
 const pr_editor = @import("pr_editor.zig");
-const pr_create = @import("pr_create.zig");
 const app = @import("../main.zig");
 
 // === Chrome ===
@@ -637,7 +636,7 @@ pub fn tabList() void {
         defer if (named) groupUnderline(span.data().contentRectScale(), hue);
         for (group.tabs.items, 0..) |tab, t| {
             const current = app.repo != null and g == tab_strip.active_group and t == tab_strip.active_tab;
-            const active = !app.new_tab_open and app.active_view != .item and current;
+            const active = !app.new_tab_open and current;
             var rect: dvui.Rect.Physical = .{};
             switch (github_connect.tabButton(@src(), flat, git.repoName(tab.path), tab.path, active, width, &rect, .{ .slot = .{ g, t }, .hue = if (named) hue else null })) {
                 .none => {},
@@ -658,23 +657,6 @@ pub fn tabList() void {
             flat += 1;
         }
     }
-
-    // The requests and issues open, after the repositories'. Closed after
-    // the strip is drawn: closing one moves the rest.
-    var close_item: ?usize = null;
-    for (pr_create.item_tabs.items, 0..) |item, i| {
-        var rect: dvui.Rect.Physical = .{};
-        const active = !app.new_tab_open and app.active_view == .item and i == pr_create.item_active;
-        const icon = if (item.kind == .request) dvui.entypo.merge else dvui.entypo.info_with_circle;
-        switch (github_connect.tabButton(@src(), flat, item.name, item.name, active, width, &rect, .{ .icon = icon })) {
-            .none => {},
-            .select => pr_create.selectItem(i),
-            .close => close_item = i,
-        }
-        if (active) revealTab(flat, rect);
-        flat += 1;
-    }
-    if (close_item) |i| pr_create.closeItem(i);
 
     // The page a new tab opens on, as a tab of its own while it is up.
     if (app.new_tab_open) {

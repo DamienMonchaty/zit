@@ -1312,7 +1312,6 @@ pub fn appFrame() !dvui.App.Result {
     if (pr.pump()) dvui.refresh(null, @src(), null);
     if (pr.pumpIssues()) dvui.refresh(null, @src(), null);
     if (pr.pumpIssue()) dvui.refresh(null, @src(), null);
-    pr_create.syncItems();
     if (pr.pumpMeta()) dvui.refresh(null, @src(), null);
     if (pr.pumpDetail()) dvui.refresh(null, @src(), null);
     if (pr.ciPump()) dvui.refresh(null, @src(), null);
@@ -1464,8 +1463,7 @@ fn showWindowOnce() void {
 /// changes beside it, and a file's diff in its place when one is picked — or,
 /// in a tab of their own, the pull requests. One view for both history and
 /// changes, as GitKraken has it: nothing to click across to before staging.
-/// `.item`: a request or an issue in a tab of its own (`pr_create.item_tabs`).
-pub const View = enum { graph, pulls, item };
+pub const View = enum { graph, pulls, issues };
 
 pub var active_view: View = .graph;
 
@@ -1484,7 +1482,7 @@ fn contentPane() void {
     switch (active_view) {
         .graph => if (repo_io.historyLoading()) repo_io.loadingScreen() else pr_editor.graphView(),
         .pulls => pr_list.pullsView(),
-        .item => pr_create.itemView(),
+        .issues => pr_create.issuesView(),
     }
 }
 

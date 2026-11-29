@@ -657,8 +657,11 @@ pub fn requestRow(src: std.builtin.SourceLocation, entry: pr.Request, id: usize)
         .padding = dvui.Rect.all(0),
     });
 
-    // The row itself opens the request in a tab of its own.
-    if (dvui.clicked(row.data(), .{})) openItem(.request, entry.number, entry.title);
+    // The row itself opens the request in the pull-request tab.
+    if (dvui.clicked(row.data(), .{})) {
+        app.openPulls();
+        pr_list.selectRequest(entry.number);
+    }
 
     if (dialog_views.iconButton(@src(), "request_checkout", "Check it out", dvui.entypo.download, style.textMuted())) github_actions.checkoutRequest(entry.number, entry.branch, false);
     if (dialog_views.iconButton(@src(), "request_web", "Open it on the web", dvui.entypo.popup, style.textFaint())) github_actions.openOnGithub("/pull/{d}", .{entry.number});
@@ -708,147 +711,146 @@ pub fn issueRow(src: std.builtin.SourceLocation, entry: pr.Issue, id: usize) voi
         });
     }
 
-    // The row opens it in a tab of its own; the button, on the web.
-    if (dvui.clicked(row.data(), .{})) openItem(.issue, entry.number, entry.title);
+    // The row opens it in the issues' view; the button, on the web.
+    if (dvui.clicked(row.data(), .{})) openIssues(entry.number);
     if (dialog_views.iconButton(@src(), "issue_web", "Open it on the web", dvui.entypo.popup, style.textFaint())) github_actions.openOnGithub("/issues/{d}", .{entry.number});
 }
 
-// === Requests and issues in tabs ===
+// === Issues ===
 //
-// A request or an issue clicked in the sidebar opens in a tab of its own
-// after the repositories', as an editor opens a file: several open at once,
-// each kept with the comment being written on it. Only the one shown is
-// read in full, again each time it is shown.
+// As the requests: the open ones listed on the left, the one picked read on
+// the right — its description, its comments — and answered from there.
 
-pub const ItemKind = enum { request, issue };
-pub const ItemTab = struct {
-    kind: ItemKind,
-    number: u32,
-    /// "#42 Its title", owned.
-    name: []u8,
-    /// The comment being written on it while another tab is shown. Owned.
-    draft: std.ArrayList(u8) = .empty,
-};
-pub var item_tabs: std.ArrayList(ItemTab) = .empty;
-pub var item_active: usize = 0;
-/// The tab whose draft is in the comment box and whose page is read; null
-/// while no tab is shown.
-var item_shown: ?usize = null;
-
-/// The issue shown, and the comment being written on it.
+/// The issue picked, and the comment being written on it.
 pub var issue_number: ?u32 = null;
 pub var issue_comment: std.ArrayList(u8) = .empty;
+var issues_split: f32 = 0.36;
 
-/// Open `number` in its tab, made if it has none, and show it.
-pub fn openItem(kind: ItemKind, number: u32, title: []const u8) void {
-    const at = for (item_tabs.items, 0..) |t, i| {
-        if (t.kind == kind and t.number == number) break i;
-    } else blk: {
-        const name = std.fmt.allocPrint(app.gpa, "#{d} {s}", .{ number, title }) catch return;
-        item_tabs.append(app.gpa, .{ .kind = kind, .number = number, .name = name }) catch {
-            app.gpa.free(name);
-            return;
-        };
-        break :blk item_tabs.items.len - 1;
-    };
-    selectItem(at);
-}
-
-pub fn selectItem(i: usize) void {
-    if (i >= item_tabs.items.len) return;
-    item_active = i;
+/// The issues' view, `number` picked in it.
+pub fn openIssues(number: u32) void {
     app.new_tab_open = false;
-    app.active_view = .item;
+    app.active_view = .issues;
+    selectIssue(number);
 }
 
-pub fn closeItem(i: usize) void {
-    if (i >= item_tabs.items.len) return;
-    if (item_shown) |s| {
-        if (s == i) {
-            item_shown = null;
-            leaveShown(item_tabs.items[i].kind);
-        } else if (s > i) item_shown = s - 1;
-    }
-    var t = item_tabs.orderedRemove(i);
-    app.gpa.free(t.name);
-    t.draft.deinit(app.gpa);
-    if (app.active_view == .item) {
-        if (item_tabs.items.len == 0) {
-            app.active_view = .graph;
-        } else {
-            item_active = if (item_active > i or item_active == item_tabs.items.len) item_active -| 1 else item_active;
-        }
-    } else if (item_active > i) item_active -= 1;
+pub fn selectIssue(number: u32) void {
+    // A comment written for one issue is never sent to another.
+    if (issue_number != number) issue_comment.clearRetainingCapacity();
+    issue_number = number;
+    pr.clearIssue();
+    pr.loadIssue(app.repo_path.items, number);
 }
 
-/// Every tab closed: the repository they were for is.
-pub fn clearItems() void {
-    while (item_tabs.items.len > 0) closeItem(item_tabs.items.len - 1);
-    item_tabs.clearAndFree(app.gpa);
-    item_active = 0;
-    if (app.active_view == .item) app.active_view = .graph;
+/// What belonged to the repository closed: its issue picked, its view.
+pub fn clearIssue() void {
+    issue_number = null;
+    pr.clearIssue();
+    issue_comment.clearRetainingCapacity();
+    if (app.active_view == .issues) app.active_view = .graph;
 }
 
 pub fn freeIssue() void {
-    clearItems();
+    clearIssue();
     issue_comment.deinit(app.gpa);
     issue_comment = .empty;
 }
 
-/// What the tab shown leaves: its page, read again when it is back.
-fn leaveShown(kind: ItemKind) void {
-    switch (kind) {
-        .request => {
-            pr_list.pr_selected = null;
-            pr.clearDetail();
-            pr_list.pr_comment.clearRetainingCapacity();
-        },
-        .issue => {
-            issue_number = null;
-            pr.clearIssue();
-            issue_comment.clearRetainingCapacity();
-        },
+pub fn issuesView() void {
+    var split = dvui.paned(@src(), .{
+        .direction = .horizontal,
+        .collapsed_size = 700,
+        .split_ratio = &issues_split,
+        .handle_size = 1,
+        .draw_in_deinit = false,
+    }, .{ .expand = .both, .background = false });
+    defer split.deinit();
+    if (split.showFirst()) issueList();
+    if (split.showSecond()) {
+        var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .expand = .both,
+            .background = true,
+            .color_fill = .{ .color = style.surface() },
+            .border = .{ .x = 1 },
+            .color_border = .{ .color = style.border() },
+        });
+        defer panel.deinit();
+        if (issue_number == null) return dialog_views.emptyState(@src(), "Pick one on the left.");
+        issuePage();
     }
 }
 
-fn commentBox(kind: ItemKind) *std.ArrayList(u8) {
-    return if (kind == .request) &pr_list.pr_comment else &issue_comment;
+fn issueList() void {
+    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = true,
+        .color_fill = .{ .color = style.background() },
+    });
+    defer panel.deinit();
+    {
+        var head = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
+            .background = true,
+            .color_fill = .{ .color = style.surface() },
+            .border = .{ .h = 1 },
+            .color_border = .{ .color = style.border() },
+            .padding = .{ .x = style.space.sm, .y = style.space.sm, .w = style.space.sm, .h = style.space.sm },
+        });
+        defer head.deinit();
+        if (dialog_views.chipButton(@src(), dvui.entypo.chevron_left, "History — Esc", false)) app.active_view = .graph;
+        dvui.label(@src(), "Issues", .{}, .{ .font = style.smallBold(), .color_text = .{ .color = style.text() }, .gravity_y = 0.5, .margin = .{ .x = style.space.sm }, .padding = dvui.Rect.all(0) });
+        _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+        if (dialog_views.iconButton(@src(), "issues_new", "File one on the web", dvui.entypo.plus, style.textMuted())) github_actions.openOnGithub("/issues/new", .{});
+        if (dialog_views.iconButton(@src(), "issues_refresh", "Refresh", dvui.entypo.ccw, style.textMuted())) pr.refreshIssues(app.repo_path.items);
+    }
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    switch (pr.issues_status) {
+        .loading => if (pr.issues.len == 0) rebase_view.sidebarNote(@src(), "Loading…"),
+        .failed => rebase_view.sidebarNote(@src(), if (pr.issues_error.items.len > 0) pr.issues_error.items else "Could not list them."),
+        .ready => if (pr.issues.len == 0) rebase_view.sidebarNote(@src(), "None open."),
+        .idle => {},
+    }
+    for (pr.issues, 0..) |entry, i| issueListRow(entry, i);
 }
 
-/// Once a frame: the tab shown changed, its draft swapped into the box and
-/// its page read.
-pub fn syncItems() void {
-    const now: ?usize = if (app.active_view == .item and item_active < item_tabs.items.len) item_active else null;
-    if (now == item_shown) return;
-    if (item_shown) |s| if (s < item_tabs.items.len) {
-        const t = &item_tabs.items[s];
-        t.draft.clearRetainingCapacity();
-        t.draft.appendSlice(app.gpa, commentBox(t.kind).items) catch {};
-        leaveShown(t.kind);
-    };
-    item_shown = now;
-    const i = now orelse return;
-    const t = &item_tabs.items[i];
-    switch (t.kind) {
-        .request => pr_list.selectRequest(t.number),
-        .issue => {
-            issue_number = t.number;
-            pr.clearIssue();
-            pr.loadIssue(app.repo_path.items, t.number);
-        },
-    }
-    const b = commentBox(t.kind);
-    b.clearRetainingCapacity();
-    b.appendSlice(app.gpa, t.draft.items) catch {};
-}
+fn issueListRow(entry: pr.Issue, id: usize) void {
+    var tag_buf: [12]u8 = undefined;
+    const selected = issue_number != null and issue_number.? == entry.number;
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{
+        .id_extra = id,
+        .tag = dialog_views.frameTag("issue_row", std.fmt.bufPrint(&tag_buf, "{d}", .{entry.number}) catch ""),
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = if (selected) style.rowSelected() else style.background() },
+        .color_fill_hover = .{ .color = if (selected) style.rowSelected() else style.rowHover() },
+        .border = .{ .h = 1 },
+        .color_border = .{ .color = style.borderSubtle() },
+        .padding = .{ .x = style.space.md, .y = style.space.sm, .w = style.space.md, .h = style.space.sm },
+        .margin = dvui.Rect.all(0),
+    });
+    defer bw.deinit();
+    bw.processEvents();
+    bw.drawBackground();
 
-/// The tab shown: its request as the requests' page has it, or its issue.
-pub fn itemView() void {
-    if (item_active >= item_tabs.items.len) return;
-    switch (item_tabs.items[item_active].kind) {
-        .request => pr_list.requestDetail(),
-        .issue => issuePage(),
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+    defer row.deinit();
+    search_view.avatarSized(@src(), 0, pr_list.requestAuthor(entry.author), null, null, 26);
+    var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = false, .margin = .{ .x = style.space.xs } });
+    defer col.deinit();
+    {
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+        defer line.deinit();
+        dvui.label(@src(), "#{d}", .{entry.number}, .{ .font = style.smallBold(), .color_text = .{ .color = style.get().green }, .gravity_y = 0.5, .margin = .{ .w = style.space.sm }, .padding = dvui.Rect.all(0) });
+        dvui.label(@src(), "{s}", .{entry.title}, .{ .font = style.smallBold(), .color_text = .{ .color = style.text() }, .gravity_y = 0.5, .expand = .horizontal, .max_size_content = .width(0), .padding = dvui.Rect.all(0) });
     }
+    {
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false, .margin = .{ .y = 3 } });
+        defer line.deinit();
+        for (entry.labels[0..@min(entry.labels.len, 3)], 0..) |name, i| pr_editor.tinyBadge(@src(), i, name, style.textMuted());
+        dvui.label(@src(), "by {s}", .{entry.author}, .{ .font = style.tiny(), .color_text = .{ .color = style.textFaint() }, .gravity_y = 0.5, .margin = .{ .x = style.space.xs }, .padding = dvui.Rect.all(0) });
+    }
+    if (bw.clicked()) selectIssue(entry.number);
 }
 
 /// An issue read here: what it says, its comments in the order they came,

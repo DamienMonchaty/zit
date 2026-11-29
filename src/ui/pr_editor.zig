@@ -1577,9 +1577,9 @@ pub fn shortcuts() void {
                 if (app.commit_filter.items.len > 0) app.commit_filter.clearRetainingCapacity() else graph_view.closeSearch();
             } else if (app.new_tab_open and app.repo != null) {
                 app.new_tab_open = false;
-            } else if (app.active_view == .pulls) {
-                // Out of the requests, back to the history, as the tab's
-                // second click does.
+            } else if (app.active_view == .pulls or app.active_view == .issues) {
+                // Out of the requests or the issues, back to the history, as
+                // the tab's second click does.
                 app.closePulls();
             } else if (app.diffOpen()) {
                 app.closeDiff();
@@ -1593,7 +1593,7 @@ pub fn shortcuts() void {
 
         const Run = *const fn () void;
         const chord: ?Run = blk: {
-            if ((pressed(ke, .enter, true) or pressed(ke, .kp_enter, true)) and (app.active_view == .pulls or (app.active_view == .item and pr_list.pr_selected != null))) break :blk struct {
+            if ((pressed(ke, .enter, true) or pressed(ke, .kp_enter, true)) and app.active_view == .pulls) break :blk struct {
                 fn f() void {
                     // A reply being written goes to its thread; otherwise
                     // the review box's text, as a comment: the button that
