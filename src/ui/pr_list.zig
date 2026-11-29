@@ -483,7 +483,7 @@ pub fn sizeMarks(added: u32, removed: u32) void {
     }
 }
 
-fn requestDetail() void {
+pub fn requestDetail() void {
     var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
         .background = true,

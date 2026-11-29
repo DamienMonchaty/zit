@@ -1593,7 +1593,7 @@ pub fn shortcuts() void {
 
         const Run = *const fn () void;
         const chord: ?Run = blk: {
-            if ((pressed(ke, .enter, true) or pressed(ke, .kp_enter, true)) and app.active_view == .pulls) break :blk struct {
+            if ((pressed(ke, .enter, true) or pressed(ke, .kp_enter, true)) and (app.active_view == .pulls or (app.active_view == .item and pr_list.pr_selected != null))) break :blk struct {
                 fn f() void {
                     // A reply being written goes to its thread; otherwise
                     // the review box's text, as a comment: the button that

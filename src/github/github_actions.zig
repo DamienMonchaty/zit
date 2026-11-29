@@ -53,6 +53,9 @@ const ApiThen = enum {
     clear_review,
     /// A request was created: ask its reviewers, from `api_reviewers`.
     ask_reviewers,
+    /// A comment on the issue opened went out: its box emptied, the issue
+    /// read again.
+    issue_comment,
 };
 
 pub var api_job: ?*run.Capture = null;
@@ -181,6 +184,10 @@ pub fn collectApi() void {
             };
         },
         .branch_after_merge => {},
+        .issue_comment => {
+            pr_create.issue_comment.clearRetainingCapacity();
+            if (pr_create.issue_number) |n| pr.loadIssue(app.repo_path.items, n);
+        },
     }
     if (api_queue.items.len > 0) return startNextApi();
     // A request just made, its reviewers and labels set: open it, in the

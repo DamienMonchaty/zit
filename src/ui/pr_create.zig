@@ -17,6 +17,7 @@ const repo_io = @import("../core/repo_io.zig");
 const github_actions = @import("../github/github_actions.zig");
 const pr_list = @import("pr_list.zig");
 const pr_editor = @import("pr_editor.zig");
+const pr_conversation = @import("pr_conversation.zig");
 const app = @import("../main.zig");
 
 // === Creating a request ===
@@ -656,11 +657,8 @@ pub fn requestRow(src: std.builtin.SourceLocation, entry: pr.Request, id: usize)
         .padding = dvui.Rect.all(0),
     });
 
-    // The row itself opens the request in the pull-request tab.
-    if (dvui.clicked(row.data(), .{})) {
-        app.openPulls();
-        pr_list.selectRequest(entry.number);
-    }
+    // The row itself opens the request in a tab of its own.
+    if (dvui.clicked(row.data(), .{})) openItem(.request, entry.number, entry.title);
 
     if (dialog_views.iconButton(@src(), "request_checkout", "Check it out", dvui.entypo.download, style.textMuted())) github_actions.checkoutRequest(entry.number, entry.branch, false);
     if (dialog_views.iconButton(@src(), "request_web", "Open it on the web", dvui.entypo.popup, style.textFaint())) github_actions.openOnGithub("/pull/{d}", .{entry.number});
@@ -671,6 +669,7 @@ pub fn requestRow(src: std.builtin.SourceLocation, entry: pr.Request, id: usize)
 pub fn issueRow(src: std.builtin.SourceLocation, entry: pr.Issue, id: usize) void {
     var row = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id,
+        .tag = dialog_views.frameTag("issue", std.fmt.allocPrint(dvui.currentWindow().arena(), "{d}", .{entry.number}) catch ""),
         .expand = .horizontal,
         .min_size_content = .{ .h = style.side_row },
         .background = false,
@@ -709,8 +708,231 @@ pub fn issueRow(src: std.builtin.SourceLocation, entry: pr.Issue, id: usize) voi
         });
     }
 
-    const clicked = dvui.clicked(row.data(), .{});
-    if (dialog_views.iconButton(@src(), "issue_web", "Open it on the web", dvui.entypo.popup, style.textFaint()) or clicked) github_actions.openOnGithub("/issues/{d}", .{entry.number});
+    // The row opens it in a tab of its own; the button, on the web.
+    if (dvui.clicked(row.data(), .{})) openItem(.issue, entry.number, entry.title);
+    if (dialog_views.iconButton(@src(), "issue_web", "Open it on the web", dvui.entypo.popup, style.textFaint())) github_actions.openOnGithub("/issues/{d}", .{entry.number});
+}
+
+// === Requests and issues in tabs ===
+//
+// A request or an issue clicked in the sidebar opens in a tab of its own
+// after the repositories', as an editor opens a file: several open at once,
+// each kept with the comment being written on it. Only the one shown is
+// read in full, again each time it is shown.
+
+pub const ItemKind = enum { request, issue };
+pub const ItemTab = struct {
+    kind: ItemKind,
+    number: u32,
+    /// "#42 Its title", owned.
+    name: []u8,
+    /// The comment being written on it while another tab is shown. Owned.
+    draft: std.ArrayList(u8) = .empty,
+};
+pub var item_tabs: std.ArrayList(ItemTab) = .empty;
+pub var item_active: usize = 0;
+/// The tab whose draft is in the comment box and whose page is read; null
+/// while no tab is shown.
+var item_shown: ?usize = null;
+
+/// The issue shown, and the comment being written on it.
+pub var issue_number: ?u32 = null;
+pub var issue_comment: std.ArrayList(u8) = .empty;
+
+/// Open `number` in its tab, made if it has none, and show it.
+pub fn openItem(kind: ItemKind, number: u32, title: []const u8) void {
+    const at = for (item_tabs.items, 0..) |t, i| {
+        if (t.kind == kind and t.number == number) break i;
+    } else blk: {
+        const name = std.fmt.allocPrint(app.gpa, "#{d} {s}", .{ number, title }) catch return;
+        item_tabs.append(app.gpa, .{ .kind = kind, .number = number, .name = name }) catch {
+            app.gpa.free(name);
+            return;
+        };
+        break :blk item_tabs.items.len - 1;
+    };
+    selectItem(at);
+}
+
+pub fn selectItem(i: usize) void {
+    if (i >= item_tabs.items.len) return;
+    item_active = i;
+    app.new_tab_open = false;
+    app.active_view = .item;
+}
+
+pub fn closeItem(i: usize) void {
+    if (i >= item_tabs.items.len) return;
+    if (item_shown) |s| {
+        if (s == i) {
+            item_shown = null;
+            leaveShown(item_tabs.items[i].kind);
+        } else if (s > i) item_shown = s - 1;
+    }
+    var t = item_tabs.orderedRemove(i);
+    app.gpa.free(t.name);
+    t.draft.deinit(app.gpa);
+    if (app.active_view == .item) {
+        if (item_tabs.items.len == 0) {
+            app.active_view = .graph;
+        } else {
+            item_active = if (item_active > i or item_active == item_tabs.items.len) item_active -| 1 else item_active;
+        }
+    } else if (item_active > i) item_active -= 1;
+}
+
+/// Every tab closed: the repository they were for is.
+pub fn clearItems() void {
+    while (item_tabs.items.len > 0) closeItem(item_tabs.items.len - 1);
+    item_tabs.clearAndFree(app.gpa);
+    item_active = 0;
+    if (app.active_view == .item) app.active_view = .graph;
+}
+
+pub fn freeIssue() void {
+    clearItems();
+    issue_comment.deinit(app.gpa);
+    issue_comment = .empty;
+}
+
+/// What the tab shown leaves: its page, read again when it is back.
+fn leaveShown(kind: ItemKind) void {
+    switch (kind) {
+        .request => {
+            pr_list.pr_selected = null;
+            pr.clearDetail();
+            pr_list.pr_comment.clearRetainingCapacity();
+        },
+        .issue => {
+            issue_number = null;
+            pr.clearIssue();
+            issue_comment.clearRetainingCapacity();
+        },
+    }
+}
+
+fn commentBox(kind: ItemKind) *std.ArrayList(u8) {
+    return if (kind == .request) &pr_list.pr_comment else &issue_comment;
+}
+
+/// Once a frame: the tab shown changed, its draft swapped into the box and
+/// its page read.
+pub fn syncItems() void {
+    const now: ?usize = if (app.active_view == .item and item_active < item_tabs.items.len) item_active else null;
+    if (now == item_shown) return;
+    if (item_shown) |s| if (s < item_tabs.items.len) {
+        const t = &item_tabs.items[s];
+        t.draft.clearRetainingCapacity();
+        t.draft.appendSlice(app.gpa, commentBox(t.kind).items) catch {};
+        leaveShown(t.kind);
+    };
+    item_shown = now;
+    const i = now orelse return;
+    const t = &item_tabs.items[i];
+    switch (t.kind) {
+        .request => pr_list.selectRequest(t.number),
+        .issue => {
+            issue_number = t.number;
+            pr.clearIssue();
+            pr.loadIssue(app.repo_path.items, t.number);
+        },
+    }
+    const b = commentBox(t.kind);
+    b.clearRetainingCapacity();
+    b.appendSlice(app.gpa, t.draft.items) catch {};
+}
+
+/// The tab shown: its request as the requests' page has it, or its issue.
+pub fn itemView() void {
+    if (item_active >= item_tabs.items.len) return;
+    switch (item_tabs.items[item_active].kind) {
+        .request => pr_list.requestDetail(),
+        .issue => issuePage(),
+    }
+}
+
+/// An issue read here: what it says, its comments in the order they came,
+/// and a box to answer it.
+fn issuePage() void {
+    const number = issue_number orelse return;
+    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = true,
+        .color_fill = .{ .color = style.surface() },
+    });
+    defer panel.deinit();
+    const pane_w = panel.data().contentRect().w;
+    const total = @max(320, @min(900, pane_w - 2 * style.space.xl));
+
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    var page = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .gravity_x = 0.5,
+        .min_size_content = .{ .w = total },
+        .max_size_content = .width(total),
+        .background = false,
+        .padding = .{ .y = style.space.xl, .h = style.space.xl },
+    });
+    defer page.deinit();
+
+    const d = pr.issue orelse {
+        if (pr.issue_status == .failed) {
+            dvui.label(@src(), "Could not read it: {s}", .{pr.issue_error.items}, .{ .font = style.small(), .color_text = .{ .color = style.danger() }, .padding = dvui.Rect.all(0) });
+        } else dvui.label(@src(), "Loading…", .{}, .{ .font = style.small(), .color_text = .{ .color = style.textFaint() }, .padding = dvui.Rect.all(0) });
+        return;
+    };
+    dvui.label(@src(), "{s}", .{d.title}, .{ .font = style.title(), .color_text = .{ .color = style.text() }, .padding = dvui.Rect.all(0) });
+    {
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false, .margin = .{ .y = style.space.sm, .h = style.space.lg } });
+        defer line.deinit();
+        const closed = std.mem.eql(u8, d.state, "CLOSED");
+        dvui.label(@src(), "{s}", .{if (closed) "Closed" else "Open"}, .{
+            .font = style.smallBold(),
+            .color_text = .{ .color = style.get().background },
+            .background = true,
+            .color_fill = .{ .color = if (closed) style.textFaint() else style.get().green },
+            .corners = style.radius.tag,
+            .gravity_y = 0.5,
+            .margin = .{ .w = style.space.sm },
+            .padding = .{ .x = style.space.sm, .w = style.space.sm },
+        });
+        dvui.label(@src(), "#{d} opened by {s} · {d} comment{s}", .{ number, d.author, d.comments.len, if (d.comments.len == 1) "" else "s" }, .{ .font = style.small(), .color_text = .{ .color = style.textMuted() }, .gravity_y = 0.5, .padding = dvui.Rect.all(0) });
+        for (d.labels, 0..) |name, i| dvui.label(@src(), "{s}", .{name}, .{
+            .id_extra = i,
+            .font = style.tiny(),
+            .color_text = .{ .color = style.textMuted() },
+            .background = true,
+            .color_fill = .{ .color = style.surfaceRaised() },
+            .corners = style.radius.tag,
+            .gravity_y = 0.5,
+            .margin = .{ .x = style.space.xs },
+            .padding = .{ .x = style.space.xs, .w = style.space.xs },
+        });
+        _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+        if (dialog_views.chipButtonTagged(@src(), dvui.entypo.popup, "Open on the web", false, "issue:web")) github_actions.openOnGithub("/issues/{d}", .{number});
+    }
+    // Ids far from the request page's, whose cards fold on their own.
+    pr_conversation.timelineCard(80000, d.author, "opened this", pr.isoSeconds(d.created), "", d.body, true, true);
+    for (d.comments, 0..) |c, i| pr_conversation.timelineCard(80001 + i, c.author, "commented", pr.isoSeconds(c.when), "", c.body, false, true);
+
+    {
+        const te = dialog_views.textField(@src(), .{
+            .text = .{ .array_list = .{ .backing = &issue_comment, .allocator = app.gpa, .limit = 16384 } },
+            .placeholder = "Leave a comment — Markdown reads as on the host",
+            .multiline = true,
+            .break_lines = true,
+        }, identity_view.settingsInput().override(.{ .tag = "issue:comment", .expand = .horizontal, .min_size_content = .{ .h = 84 }, .margin = .{ .y = style.space.lg, .h = style.space.sm } }));
+        te.deinit();
+    }
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+    defer line.deinit();
+    _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+    const text = std.mem.trim(u8, issue_comment.items, " \n\t");
+    if (dialog_views.dialogButton(@src(), "Comment", true) and text.len > 0) {
+        var path: [512]u8 = undefined;
+        const a = dvui.currentWindow().arena();
+        github_actions.requestApi("Commenting", "POST", github_actions.apiPath(&path, "/issues/{d}/comments", .{number}), github_actions.jsonFields(a, &.{.{ "body", text }}), .issue_comment);
+    }
 }
 
 /// One worktree: where it is, and the two things to do with one — open it in

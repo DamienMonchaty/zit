@@ -17,6 +17,7 @@ const repo_settings = @import("repo_settings.zig");
 const repo_io = @import("../core/repo_io.zig");
 const github_actions = @import("../github/github_actions.zig");
 const pr_list = @import("pr_list.zig");
+const pr_create = @import("pr_create.zig");
 const pr_editor = @import("pr_editor.zig");
 const app = @import("../main.zig");
 
@@ -114,6 +115,7 @@ pub fn closeRepo() void {
     // commits its `path:`/`code:` search found, the order its list sorted to.
     pr_list.pr_selected = null;
     pr.clearDetail();
+    pr_create.clearItems();
     search_view.clearSearchHits();
     // Left ticked, the next repository's commit would rewrite its own HEAD.
     app.amend = false;

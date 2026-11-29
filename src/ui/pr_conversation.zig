@@ -398,7 +398,7 @@ fn verdictOf(state: []const u8) struct { icon: []const u8, hue: dvui.Color, word
 
 /// A comment, or the description: the author's picture on the rail, a card
 /// with who, what and when on its head and the words under it.
-fn timelineCard(id: usize, author: []const u8, what: []const u8, when: i64, verdict: []const u8, body: []const u8, first: bool, default_open: bool) void {
+pub fn timelineCard(id: usize, author: []const u8, what: []const u8, when: i64, verdict: []const u8, body: []const u8, first: bool, default_open: bool) void {
     var row = TimelineRow.begin(id);
     row.rail(railAvatar, author);
     defer row.end();

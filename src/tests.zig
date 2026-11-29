@@ -6272,6 +6272,75 @@ test "the pull requests and issues sections wait for a GitHub account" {
     _ = try tagRect("section:ISSUES");
 }
 
+test "a request or an issue opens in a tab of its own, its comment kept while another is shown" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "a.txt", "a\n");
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+
+    const host = pr.host;
+    defer pr.host = host;
+    pr.host = .github;
+    defer window_chrome.forgetMe();
+    window_chrome.me_loaded = true;
+    try window_chrome.me_gh.appendSlice(app.gpa, "octocat");
+    const listed = [_]pr.Issue{.{ .number = 7, .title = "Crash on open", .author = "ann" }};
+    const issues = pr.issues;
+    defer pr.issues = issues;
+    pr.issues = &listed;
+    defer pr_create.freeIssue();
+    diff_view.section_collapsed[@backingInt(diff_view.Section.issues)] = false;
+
+    try dvui.testing.settle(frameArrowCursor);
+    try clickAt(try tagCenter("issue:7"));
+    try std.testing.expectEqual(app.View.item, app.active_view);
+    try std.testing.expectEqual(@as(usize, 1), pr_create.item_tabs.items.len);
+    try std.testing.expectEqualStrings("#7 Crash on open", pr_create.item_tabs.items[0].name);
+    try std.testing.expectEqual(@as(?u32, 7), pr_create.issue_number);
+    // Signed out in a test: nothing read, so what GitHub would answer is set.
+    const comments = [_]pr.Note{.{ .author = "bob", .body = "Same here", .when = "2026-11-02T10:00:00Z" }};
+    pr.issue = .{ .number = 7, .title = "Crash on open", .body = "It crashes.", .state = "OPEN", .author = "ann", .comments = &comments };
+    try dvui.testing.settle(frameArrowCursor);
+    try clickAt(try tagCenter("issue:comment"));
+    try typeText("half written");
+
+    // A request in a tab beside it; the issue's comment kept for its return.
+    pr_create.openItem(.request, 3, "Fix login");
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(@as(usize, 2), pr_create.item_tabs.items.len);
+    try std.testing.expectEqual(@as(?u32, null), pr_create.issue_number);
+    try std.testing.expectEqualStrings("half written", pr_create.item_tabs.items[0].draft.items);
+    // Opened again: the same tab, not a second one.
+    pr_create.openItem(.issue, 7, "Crash on open");
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(@as(usize, 2), pr_create.item_tabs.items.len);
+    try std.testing.expectEqualStrings("half written", pr_create.issue_comment.items);
+
+    // Back to the repository's tab: the history, the tabs still there.
+    pr_create.closeItem(0);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(@as(usize, 1), pr_create.item_tabs.items.len);
+    try std.testing.expectEqual(app.View.item, app.active_view);
+    try std.testing.expectEqual(@as(?u32, 3), pr_list.pr_selected);
+    pr_create.closeItem(0);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqual(app.View.graph, app.active_view);
+    try std.testing.expectEqual(@as(?u32, null), pr_list.pr_selected);
+}
+
 // Windows sends AltGr as Ctrl+Alt: on a French or German keyboard, `@`,
 // `}`, `€`, `[` … are typed with it. None of the Ctrl shortcuts may fire on
 // one, or typing an email address resets the zoom.
