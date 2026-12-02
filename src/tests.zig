@@ -2653,6 +2653,16 @@ test "a group dragged by its label onto another's takes its place, tabs and all"
     try std.testing.expectEqualStrings("a", git.repoName(tab_strip.groups.items[1].tabs.items[0].path));
     tab_strip.moveGroup(1, 2);
     try std.testing.expectEqualStrings("One", tab_strip.groups.items[2].name);
+    // Past the last tab: to the end, from anywhere in the strip.
+    tab_strip.groupToEnd(0);
+    try std.testing.expectEqualStrings("", tab_strip.groups.items[2].name);
+    try std.testing.expectEqualStrings("c", git.repoName(tab_strip.groups.items[2].tabs.items[0].path));
+    tab_strip.groupToEnd(1);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[2].name);
+    tab_strip.groupToEnd(2);
+    try std.testing.expectEqualStrings("One", tab_strip.groups.items[2].name);
+    tab_strip.moveGroup(0, 1);
+    try std.testing.expectEqualStrings("", tab_strip.groups.items[0].name);
     try std.testing.expectEqualStrings("c", git.repoName(tab_strip.groups.items[tab_strip.active_group].tabs.items[tab_strip.active_tab].path));
 
     // And by the mouse: One's label dragged onto Two's.
@@ -2738,6 +2748,20 @@ test "a tab dragged onto another takes its place, and the one shown stays shown"
     try std.testing.expectEqual(@as(usize, 1), tab_strip.active_group);
     try std.testing.expectEqual(@as(usize, 0), tab_strip.active_tab);
     try std.testing.expectEqualStrings("c", app.repo_name);
+}
+
+test "a tab let go on a tab's left half goes before it, on its right half after it" {
+    const ds = github_connect.dropSlot;
+    // In its own group, a b c d: b let go on d's right half — the end.
+    try std.testing.expectEqual(@as(usize, 3), ds(.{ 0, 1 }, .{ 0, 3 }, true));
+    // On d's left half: between c and d.
+    try std.testing.expectEqual(@as(usize, 2), ds(.{ 0, 1 }, .{ 0, 3 }, false));
+    // Leftwards, d on a's halves: first, then second.
+    try std.testing.expectEqual(@as(usize, 0), ds(.{ 0, 3 }, .{ 0, 0 }, false));
+    try std.testing.expectEqual(@as(usize, 1), ds(.{ 0, 3 }, .{ 0, 0 }, true));
+    // Into another group of two, on its last tab's right half: its end.
+    try std.testing.expectEqual(@as(usize, 2), ds(.{ 0, 0 }, .{ 1, 1 }, true));
+    try std.testing.expectEqual(@as(usize, 1), ds(.{ 0, 0 }, .{ 1, 1 }, false));
 }
 
 test "workspaces hold their own groups, and switching opens the tab each was on" {
@@ -6590,7 +6614,9 @@ test "dragging a tab onto another moves it there" {
     try dvui.testing.settle(frameArrow);
 
     const from = (dvui.tagGet("tab:0") orelse return error.TagNotFound).rect.center();
-    const to = (dvui.tagGet("tab:2") orelse return error.TagNotFound).rect.center();
+    // On c's right half: after it.
+    const c = (dvui.tagGet("tab:2") orelse return error.TagNotFound).rect;
+    const to = dvui.Point.Physical{ .x = c.x + c.w * 0.75, .y = c.y + c.h / 2 };
     const cw = dvui.currentWindow();
     _ = try cw.addEventMouseMotion(.{ .pt = from });
     _ = try cw.addEventMouseButton(.left, .press);
@@ -6608,6 +6634,25 @@ test "dragging a tab onto another moves it there" {
     try std.testing.expectEqualStrings("c", git.repoName(tabs[1].path));
     try std.testing.expectEqualStrings("a", git.repoName(tabs[2].path));
     try std.testing.expectEqualStrings("c", app.repo_name);
+
+    // b let go on the + past the last tab: the end of the strip.
+    const b = (dvui.tagGet("tab:0") orelse return error.TagNotFound).rect.center();
+    const plus = (dvui.tagGet("tab_add") orelse return error.TagNotFound).rect.center();
+    _ = try cw.addEventMouseMotion(.{ .pt = b });
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrow);
+    for (1..9) |i| {
+        const f = @as(f32, @floatFromInt(i)) / 8;
+        _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = b.x + (plus.x - b.x) * f, .y = b.y } });
+        _ = try dvui.testing.step(frameArrow);
+    }
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrow);
+    const after = tab_strip.groups.items[0].tabs.items;
+    try std.testing.expectEqualStrings("c", git.repoName(after[0].path));
+    try std.testing.expectEqualStrings("a", git.repoName(after[1].path));
+    try std.testing.expectEqualStrings("b", git.repoName(after[2].path));
+    try std.testing.expect(!app.new_tab_open);
 }
 
 // More tabs than the strip is wide: they scroll in what the strip leaves

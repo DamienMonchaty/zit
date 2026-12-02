@@ -717,6 +717,16 @@ pub fn moveGroup(from: usize, to: usize) void {
     saveWorkspace();
 }
 
+/// Group `g`, its tabs with it, after the last group of its workspace.
+pub fn groupToEnd(g: usize) void {
+    if (g >= groups.items.len) return;
+    var last = g;
+    for (groups.items, 0..) |other, i| {
+        if (other.ws == groups.items[g].ws) last = i;
+    }
+    moveGroup(g, last);
+}
+
 /// Tab `t` of group `g` to the end of its workspace's strip, in no group:
 /// into the ungrouped run there, or a new one.
 pub fn tabToEnd(g: usize, t: usize) void {

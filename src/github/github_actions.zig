@@ -778,6 +778,7 @@ pub fn runTabAction() void {
         .tab_at => |m| tab_strip.moveTabTo(m[0], m[1], m[2], m[3]),
         .tab_end => |m| tab_strip.tabToEnd(m[0], m[1]),
         .group_at => |m| tab_strip.moveGroup(m[0], m[1]),
+        .group_end => |g| tab_strip.groupToEnd(g),
         .select_ws => |w| github_connect.selectWorkspace(w),
         .close_ws => |w| github_connect.deleteWorkspace(w),
         .workspace_named => github_connect.applyWorkspaceDialog(),

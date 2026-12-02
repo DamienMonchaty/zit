@@ -738,7 +738,8 @@ fn groupDragStart(wd: *dvui.WidgetData, g: usize) void {
     }
 }
 
-/// A group dragged onto this one's label takes its place, tabs and all.
+/// A group dragged onto this one's label, or one of its tabs, takes its
+/// place, tabs and all.
 fn groupReorderDrop(wd: *dvui.WidgetData, g: usize) void {
     if (!dvui.dragName(GROUP_DRAG_NAME) or group_drag == g) return;
     const rect = wd.borderRectScale().r;
@@ -783,7 +784,8 @@ pub fn groupGhost() void {
     if (label.len > 0) dvui.label(@src(), "{s}", .{label}, .{ .font = style.smallBold(), .color_text = .{ .color = hue }, .gravity_y = 0.5, .margin = .{ .x = style.space.sm }, .padding = dvui.Rect.all(0) });
 }
 
-/// A tab dragged onto this one moves to its place.
+/// A tab dragged onto this one goes before it or after it, by the half of it
+/// the pointer is let go on — so the end of a group can be reached too.
 fn tabDrop(wd: *dvui.WidgetData, slot: [2]usize) void {
     if (!dvui.dragName(TAB_DRAG_NAME)) return;
     if (tab_drag[0] == slot[0] and tab_drag[1] == slot[1]) return;
@@ -796,9 +798,16 @@ fn tabDrop(wd: *dvui.WidgetData, slot: [2]usize) void {
         if (me.action == .release and me.button.pointer()) {
             e.handle(@src(), wd);
             dvui.dragEnd(me.button);
-            github_actions.requestTab(.{ .tab_at = .{ tab_drag[0], tab_drag[1], slot[0], slot[1] } });
+            github_actions.requestTab(.{ .tab_at = .{ tab_drag[0], tab_drag[1], slot[0], dropSlot(tab_drag, slot, me.p.x > rect.x + rect.w / 2) } });
         }
     }
+}
+
+/// Where tab `from` goes for `moveTabTo`, let go on the left or right half of
+/// tab `onto`: indices are counted once the tab has left its place.
+pub fn dropSlot(from: [2]usize, onto: [2]usize, right_half: bool) usize {
+    const at = onto[1] + @intFromBool(right_half);
+    return if (from[0] == onto[0] and from[1] < at) at - 1 else at;
 }
 
 /// A press on a tab may be the start of a drag; once it moves far enough
@@ -875,7 +884,12 @@ pub fn tabButton(src: std.builtin.SourceLocation, id: usize, name: []const u8, h
     });
     // Around the button's own handling, as a branch row does: the release
     // that ends a drag is this tab's, the press may start one.
-    if (look.slot) |slot| tabDrop(bw.data(), slot);
+    if (look.slot) |slot| {
+        tabDrop(bw.data(), slot);
+        // A group let go on a tab takes the place of that tab's group — the
+        // way onto tabs in no group, which have no label.
+        groupReorderDrop(bw.data(), slot[0]);
+    }
     bw.processEvents();
     if (look.slot) |slot| tabDragStart(bw.data(), slot);
 

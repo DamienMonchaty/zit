@@ -575,6 +575,8 @@ pub fn tabList() void {
         .max_size_content = .width(0),
     });
     defer scroll.deinit();
+    // The right edge of the last tab or label: where past the end starts.
+    var tabs_right: f32 = 0;
     // What the tabs leave of the strip moves the window. Before the scroll
     // area closes, on what it held last frame.
     defer {
@@ -584,15 +586,24 @@ pub fn tabList() void {
         r.x += used;
         r.w -= used;
         setWindowDrag(r);
-        // A tab let go there leaves its group for the end of the strip.
-        if (dvui.dragName(github_connect.TAB_DRAG_NAME)) for (dvui.events()) |*e| {
-            if (e.evt != .mouse) continue;
-            const me = e.evt.mouse;
-            if (me.action != .release or !me.button.pointer() or !r.contains(me.p)) continue;
-            e.handle(@src(), scroll.data());
-            dvui.dragEnd(me.button);
-            github_actions.requestTab(.{ .tab_end = github_connect.tab_drag });
-        };
+        // A tab let go past the last one leaves its group for the end of the
+        // strip; a group goes to the end with its tabs. From the last tab's
+        // edge, the + after it included.
+        const tab_dragged = dvui.dragName(github_connect.TAB_DRAG_NAME);
+        if (tab_dragged or dvui.dragName(github_connect.GROUP_DRAG_NAME)) {
+            var end = rs.r;
+            const from = @max(end.x, tabs_right);
+            end.w = @max(0, end.x + end.w - from);
+            end.x = from;
+            for (dvui.events()) |*e| {
+                if (e.evt != .mouse) continue;
+                const me = e.evt.mouse;
+                if (me.action != .release or !me.button.pointer() or !end.contains(me.p)) continue;
+                e.handle(@src(), scroll.data());
+                dvui.dragEnd(me.button);
+                github_actions.requestTab(if (tab_dragged) .{ .tab_end = github_connect.tab_drag } else .{ .group_end = github_connect.group_drag });
+            }
+        }
     }
     // The active tab's foot only where the strip shows the tab: scrolled
     // part out of sight, the rest of it is under the buttons after the tabs.
@@ -627,6 +638,7 @@ pub fn tabList() void {
         defer span.deinit();
         if (named) {
             const chip = github_connect.groupChip(g, group, hue);
+            tabs_right = chip.x + chip.w;
             if (group.collapsed) {
                 flat += group.tabs.items.len;
                 continue;
@@ -649,6 +661,7 @@ pub fn tabList() void {
                 .close => github_actions.requestTab(.{ .close_in = .{ g, t } }),
             }
             if (active) revealTab(flat, rect);
+            tabs_right = rect.x + rect.w;
             if (named) {
                 group_line.to = rect.x + rect.w;
                 if (active) group_line.gap = rect;
@@ -668,7 +681,7 @@ pub fn tabList() void {
         revealTab(flat, rect);
     }
 
-    if (dialog_views.iconButton(@src(), "tab_add", "New tab — Ctrl+T", dvui.entypo.plus, style.textMuted())) {
+    if (dialog_views.iconButtonTagged(@src(), "tab_add", "New tab — Ctrl+T", dvui.entypo.plus, style.textMuted(), "tab_add")) {
         app.new_tab_open = true;
     }
 
