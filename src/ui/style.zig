@@ -525,7 +525,9 @@ pub fn apply(file: ThemeFile, theme_name: []const u8, dark: bool) void {
     theme.text = text_c;
     theme.fill_hover = palette.hover;
     theme.fill_press = palette.press;
-    theme.text_select = palette.accent.opacity(0.35);
+    // dvui draws it at three quarters of this: a half-opaque accent, which
+    // reads on every theme — at a third, Catppuccin's showed hardly at all.
+    theme.text_select = palette.accent.opacity(0.6);
     // No focus ring: a field shows it has the keyboard by its caret, and a
     // ring around every focused control read as a frame drawn by mistake.
     theme.focus = .transparent;
