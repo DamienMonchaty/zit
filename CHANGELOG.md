@@ -3,10 +3,49 @@
 Every release of Zit, newest first. Downloads are on the
 [Releases](https://github.com/DamienMonchaty/zit/releases) page.
 
-## Unreleased
+## [0.2.0] — 2026-12-02
+
+### Added
+- Conflicts, GitKraken's way: lines picked one by one from either side,
+  shown in the output as they are picked, the output typed into and saved;
+  Undo takes a pick back like anything else.
+- Pull requests: comments written on the lines of a request's changes, sent
+  together as one review — comment, approve or request changes.
+- Issues have a view of their own, as the requests have: each opens in a
+  tab of its own, read and answered in Zit.
+- Several branches rebased onto one at once, from its menu, one after the
+  other.
+- Focus mode: `Ctrl Shift F` puts both panels away, and back as they were.
+- Diff: lines picked across hunks staged, unstaged or discarded at once from
+  a bar over the diff; `Shift`+click picks a run.
+- Stashes renamed from their menu, in the sidebar or the graph.
+- Tab groups may have a name; tabs are dragged out of a group or onto one,
+  and a group dragged by its label takes another's place, tabs and all.
+- Settings › Git identity lists the SSH keys in `~/.ssh` with their
+  fingerprints, to copy.
+- Sidebar: an icon before each line — branch, tag, remote, stash, worktree,
+  request, issue — and each section's header has its icon; a double-click on
+  its seam fits it to the names in its open sections; a cut branch name
+  gives its full name on hover.
 
 ### Changed
 - Zit is built with Zig 0.17, and dvui 0.6 with the SDL 3.4.18 it brings.
+- Opening a large repository is much faster: the 5,000 commits shown are
+  walked by date and put in topological order among themselves — git/git
+  reads in 11 ms, not 935.
+- Graph: a branch both here and on its remote shows the laptop and the
+  cloud side by side before its name; stashes and refs have their icons.
+- Diff: a changed line's left edge is in its colour, its sign in a column of
+  its own.
+- Sidebar: one section open alone takes the height, the folded ones go to
+  the bottom; a fitted width never folds the commit panel away; pull
+  requests and issues show only once connected to GitHub.
+- The commit summary stops at 72 characters, with no more echo under the
+  fields.
+- The compare panel's "Comparing" is on a line of its own.
+
+### Fixed
+- AltGr — `Ctrl Alt` on Windows — sets off no shortcut.
 
 ## [0.1.3] — 2026-11-02
 
