@@ -14,12 +14,7 @@
 
 const std = @import("std");
 
-pub const c = @cImport({
-    @cInclude("git2.h");
-    // `git_repository_set_index`, and the status's count of files hashed.
-    @cInclude("git2/sys/repository.h");
-    @cInclude("git2/sys/diff.h");
-});
+pub const c = @import("git2");
 
 pub const Error = error{Git};
 
@@ -576,6 +571,45 @@ pub fn resolveConflict(
     };
 }
 
+/// The lines of `text` whose entry in `picks` is set, end to end, each with
+/// its newline: what a region's line picks put in its place. A last line
+/// without one gets one, so the line after the region stays a line.
+pub fn pickedLinesOf(gpa: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, picks: []const bool) error{OutOfMemory}!void {
+    var body = text;
+    if (std.mem.endsWith(u8, body, "\n")) body = body[0 .. body.len - 1];
+    if (body.len == 0 and text.len == 0) return;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    var i: usize = 0;
+    while (it.next()) |line| : (i += 1) {
+        if (i >= picks.len or !picks[i]) continue;
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+}
+
+/// A region answered line by line, as GitKraken's merge tool does: the
+/// picked lines of ours, then the picked lines of theirs, in their order.
+pub fn resolveWithLines(gpa: std.mem.Allocator, text: []const u8, conflict: Conflict, ours: []const bool, theirs: []const bool) error{OutOfMemory}![]u8 {
+    var mid: std.ArrayList(u8) = .empty;
+    defer mid.deinit(gpa);
+    try pickedLinesOf(gpa, &mid, conflict.ours, ours);
+    try pickedLinesOf(gpa, &mid, conflict.theirs, theirs);
+    return replaceRegion(gpa, text, conflict, &.{mid.items});
+}
+
+test "a region answered line by line keeps the picked lines, ours first" {
+    const text = "top\n<<<<<<< HEAD\na1\na2\na3\n=======\nb1\nb2\n>>>>>>> feat\nbottom\n";
+    const found = try parseConflicts(std.testing.allocator, text);
+    defer std.testing.allocator.free(found);
+    const out = try resolveWithLines(std.testing.allocator, text, found[0], &.{ true, false, true }, &.{ false, true });
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("top\na1\na3\nb2\nbottom\n", out);
+    // Nothing picked: the region goes, its lines with it.
+    const none = try resolveWithLines(std.testing.allocator, text, found[0], &.{}, &.{});
+    defer std.testing.allocator.free(none);
+    try std.testing.expectEqualStrings("top\nbottom\n", none);
+}
+
 /// What turned one text into another, kept to turn it back: the span that
 /// changed — between what the two share at the start and at the end — as it
 /// was before; and the text after, by its length and hash, to tell the
@@ -1104,7 +1138,7 @@ pub const StatusCache = struct {
         defer repo.deinit();
         const owned_path = gpa.dupe(u8, path) catch return error.Git;
         errdefer gpa.free(owned_path);
-        const owned_copy = gpa.dupeZ(u8, copy_path) catch return error.Git;
+        const owned_copy = gpa.dupeSentinel(u8, copy_path, 0) catch return error.Git;
         errdefer gpa.free(owned_copy);
         const source_path = std.fmt.allocPrintSentinel(gpa, "{s}index", .{repo.gitdir()}, 0) catch return error.Git;
         errdefer gpa.free(source_path);
@@ -1278,7 +1312,7 @@ pub const Repo = struct {
     /// state of a branch nobody has pushed, and logging it as a libgit2 error
     /// would be noise on every refresh.
     fn readTracking(self: Repo, arena: std.mem.Allocator, branch: []const u8) Tracking {
-        const name = arena.dupeZ(u8, branch) catch return .{};
+        const name = arena.dupeSentinel(u8, branch, 0) catch return .{};
         var local: ?*c.git_reference = null;
         if (c.git_branch_lookup(&local, self.ptr, name.ptr, c.GIT_BRANCH_LOCAL) != 0) return .{};
         defer c.git_reference_free(local);
@@ -1376,39 +1410,55 @@ pub const Repo = struct {
             for (filter.hidden) |name| hidden_set.put(gpa, name, {}) catch return error.Git;
             filter.hidden_set = &hidden_set;
         }
-        var walk: ?*c.git_revwalk = null;
-        try check(c.git_revwalk_new(&walk, self.ptr));
-        defer c.git_revwalk_free(walk);
-
-        // Topological first so parents never appear above their children, then
-        // by time so independent branches interleave the way they happened.
-        try check(c.git_revwalk_sorting(walk, c.GIT_SORT_TOPOLOGICAL | c.GIT_SORT_TIME));
-
         // Every ref, not just HEAD: a branch that is not an ancestor of HEAD
         // still belongs on the graph, which is the whole point of drawing one.
         // First-parent starts at HEAD alone, unless branches are picked.
-        var pushed = false;
-        if (filter.first_parent) try check(c.git_revwalk_simplify_first_parent(walk));
+        var starts: std.ArrayList(Oid) = .empty;
+        defer starts.deinit(gpa);
         for (refs) |r| {
             if (!filter.walks(r)) continue;
             if (filter.first_parent and filter.only.len == 0) continue;
-            if (c.git_revwalk_push(walk, &r.target) == 0) pushed = true;
+            starts.append(gpa, r.target) catch return error.Git;
         }
         // HEAD itself too, unless branches are picked to show alone: a
         // detached HEAD is on no ref, and the commits made there belong on
         // the graph.
         if (filter.only.len == 0) {
-            if (self.headOid()) |head| {
-                if (c.git_revwalk_push(walk, &head) == 0) pushed = true;
-            }
+            if (self.headOid()) |head| starts.append(gpa, head) catch return error.Git;
         }
         // A filter that keeps nothing — its branch was deleted — keeps all.
-        if (!pushed) {
-            for (refs) |r| {
-                if (c.git_revwalk_push(walk, &r.target) == 0) pushed = true;
-            }
+        if (starts.items.len == 0) {
+            for (refs) |r| starts.append(gpa, r.target) catch return error.Git;
         }
-        if (!pushed) return &.{};
+
+        const narrowed = filter.authors.len > 0;
+
+        // Narrowed to authors, libgit2's walk: what joins the kept commits
+        // up relies on its order, children always first, over up to
+        // MAX_WALKED of them. Otherwise Zit's own (`dateOrder`): libgit2
+        // walks a whole history before its topological order hands back
+        // the first commit — 85,906 for git/git — when 5,000 are shown.
+        var walk: ?*c.git_revwalk = null;
+        defer if (walk) |w| c.git_revwalk_free(w);
+        var order: []Oid = &.{};
+        defer gpa.free(order);
+        if (narrowed) {
+            try check(c.git_revwalk_new(&walk, self.ptr));
+            // Topological first so parents never appear above their
+            // children, then by time so independent branches interleave
+            // the way they happened.
+            try check(c.git_revwalk_sorting(walk, c.GIT_SORT_TOPOLOGICAL | c.GIT_SORT_TIME));
+            if (filter.first_parent) try check(c.git_revwalk_simplify_first_parent(walk));
+            var pushed = false;
+            for (starts.items) |id| {
+                if (c.git_revwalk_push(walk, &id) == 0) pushed = true;
+            }
+            if (!pushed) return &.{};
+        } else {
+            order = try self.dateOrder(gpa, starts.items, filter.first_parent, MAX_COMMITS);
+            if (order.len == 0) return &.{};
+        }
+        var next_in_order: usize = 0;
 
         var commits: std.ArrayList(Commit) = .empty;
         defer commits.deinit(gpa);
@@ -1431,7 +1481,6 @@ pub const Repo = struct {
 
         // Narrowed to authors: every commit walked, kept or not, in the walk's
         // order with its parents — what joins the kept ones up afterwards.
-        const narrowed = filter.authors.len > 0;
         var skip_arena: std.heap.ArenaAllocator = .init(gpa);
         defer skip_arena.deinit();
         var visits: std.ArrayList(Visit) = .empty;
@@ -1439,7 +1488,14 @@ pub const Repo = struct {
         var visited: usize = 0;
 
         var oid: Oid = undefined;
-        while (commits.items.len < MAX_COMMITS and visited < MAX_WALKED and c.git_revwalk_next(&oid, walk) == 0) {
+        while (commits.items.len < MAX_COMMITS and visited < MAX_WALKED) {
+            if (narrowed) {
+                if (c.git_revwalk_next(&oid, walk) != 0) break;
+            } else {
+                if (next_in_order >= order.len) break;
+                oid = order[next_in_order];
+                next_in_order += 1;
+            }
             visited += 1;
             var commit: ?*c.git_commit = null;
             if (c.git_commit_lookup(&commit, self.ptr, &oid) < 0) continue;
@@ -1525,6 +1581,111 @@ pub const Repo = struct {
 
         if (narrowed) try joinKept(gpa, arena, commits.items, visits.items);
         return arena.dupe(Commit, commits.items) catch return error.Git;
+    }
+
+    /// The first `max` commits from `starts` the way the graph wants them:
+    /// newest first, and never a parent above one of its children.
+    ///
+    /// Newest first by a queue on commit time, as `git log` walks, stopping
+    /// at `max` — libgit2's topological order reads the whole history before
+    /// it returns anything. Then the commits taken are put in topological
+    /// order among themselves, the walk's order breaking ties: where clocks
+    /// agree it is already that, and where a commit is dated before its
+    /// parent, the parent goes under it anyway. Owned by `gpa`.
+    fn dateOrder(self: Repo, gpa: std.mem.Allocator, starts: []const Oid, first_parent: bool, max: usize) Error![]Oid {
+        const Item = struct { time: i64, id: Oid };
+        const Queue = std.PriorityQueue(Item, void, struct {
+            fn newer(_: void, x: Item, y: Item) std.math.Order {
+                return std.math.order(y.time, x.time);
+            }
+        }.newer);
+        var queue: Queue = .empty;
+        defer queue.deinit(gpa);
+        var seen: std.AutoHashMapUnmanaged(Oid, void) = .empty;
+        defer seen.deinit(gpa);
+
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        var taken: std.ArrayList(Oid) = .empty;
+        defer taken.deinit(gpa);
+        var parents_of: std.ArrayList([]const Oid) = .empty;
+        defer parents_of.deinit(gpa);
+
+        for (starts) |id| {
+            if ((seen.getOrPut(gpa, id) catch return error.Git).found_existing) continue;
+            var commit: ?*c.git_commit = null;
+            if (c.git_commit_lookup(&commit, self.ptr, &id) < 0) continue;
+            defer c.git_commit_free(commit);
+            queue.push(gpa, .{ .time = c.git_commit_time(commit), .id = id }) catch return error.Git;
+        }
+
+        while (taken.items.len < max) {
+            const item = queue.pop() orelse break;
+            var commit: ?*c.git_commit = null;
+            if (c.git_commit_lookup(&commit, self.ptr, &item.id) < 0) continue;
+            defer c.git_commit_free(commit);
+            const n = c.git_commit_parentcount(commit);
+            const parents = scratch.allocator().alloc(Oid, n) catch return error.Git;
+            var kept: usize = 0;
+            for (0..n) |i| {
+                const pid = (c.git_commit_parent_id(commit, @intCast(i)) orelse continue).*;
+                parents[kept] = pid;
+                kept += 1;
+                // First-parent: the others are not walked to, only kept for
+                // the order, should the walk reach them another way.
+                if (first_parent and i > 0) continue;
+                if ((seen.getOrPut(gpa, pid) catch return error.Git).found_existing) continue;
+                var parent: ?*c.git_commit = null;
+                if (c.git_commit_lookup(&parent, self.ptr, &pid) < 0) continue;
+                defer c.git_commit_free(parent);
+                queue.push(gpa, .{ .time = c.git_commit_time(parent), .id = pid }) catch return error.Git;
+            }
+            taken.append(gpa, item.id) catch return error.Git;
+            parents_of.append(gpa, parents[0..kept]) catch return error.Git;
+        }
+        return topoWithin(gpa, taken.items, parents_of.items);
+    }
+
+    /// `ids` in topological order among themselves — each before its
+    /// parents that are also in `ids` — and otherwise in the order given.
+    fn topoWithin(gpa: std.mem.Allocator, ids: []const Oid, parents_of: []const []const Oid) Error![]Oid {
+        var index: std.AutoHashMapUnmanaged(Oid, u32) = .empty;
+        defer index.deinit(gpa);
+        index.ensureTotalCapacity(gpa, @intCast(ids.len)) catch return error.Git;
+        for (ids, 0..) |id, i| index.putAssumeCapacity(id, @intCast(i));
+        // How many of each one's children are still to be placed.
+        const waiting = gpa.alloc(u32, ids.len) catch return error.Git;
+        defer gpa.free(waiting);
+        @memset(waiting, 0);
+        for (parents_of) |ps| for (ps) |p| {
+            if (index.get(p)) |at| waiting[at] += 1;
+        };
+        const Ready = std.PriorityQueue(u32, void, struct {
+            fn first(_: void, x: u32, y: u32) std.math.Order {
+                return std.math.order(x, y);
+            }
+        }.first);
+        var ready: Ready = .empty;
+        defer ready.deinit(gpa);
+        for (waiting, 0..) |w, i| if (w == 0) ready.push(gpa, @intCast(i)) catch return error.Git;
+        const out = gpa.alloc(Oid, ids.len) catch return error.Git;
+        var n: usize = 0;
+        while (ready.pop()) |i| {
+            out[n] = ids[i];
+            n += 1;
+            for (parents_of[i]) |p| {
+                const at = index.get(p) orelse continue;
+                waiting[at] -= 1;
+                if (waiting[at] == 0) ready.push(gpa, at) catch return error.Git;
+            }
+        }
+        // Every commit placed: a history has no cycles. Were one missing,
+        // the walk's order for it rather than a hole.
+        if (n < ids.len) {
+            gpa.free(out);
+            return gpa.dupe(Oid, ids) catch error.Git;
+        }
+        return out;
     }
 
     /// A commit walked for an author filter: its parents if passed over, its
@@ -1866,7 +2027,7 @@ pub const Repo = struct {
         defer c.git_index_free(index);
         _ = c.git_index_read(index, 0);
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path_z = std.fmt.bufPrintZ(&buf, "{s}", .{path}) catch return .none;
+        const path_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return .none;
         var ancestor: ?*const c.git_index_entry = null;
         var ours: ?*const c.git_index_entry = null;
         var theirs: ?*const c.git_index_entry = null;
@@ -1887,7 +2048,7 @@ pub const Repo = struct {
         defer c.git_index_free(index);
         _ = c.git_index_read(index, 0);
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path_z = std.fmt.bufPrintZ(&buf, "{s}", .{path}) catch return null;
+        const path_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return null;
         var ancestor: ?*const c.git_index_entry = null;
         var ours: ?*const c.git_index_entry = null;
         var theirs: ?*const c.git_index_entry = null;
@@ -2077,7 +2238,7 @@ pub const Repo = struct {
         errdefer out.arena.deinit();
         const arena = out.arena.allocator();
 
-        const path_z = arena.dupeZ(u8, path) catch return error.Git;
+        const path_z = arena.dupeSentinel(u8, path, 0) catch return error.Git;
         const blob_id = self.entryAt(id, path_z) orelse return error.Git;
         var blob: ?*c.git_blob = null;
         try check(c.git_blob_lookup(&blob, self.ptr, &blob_id));
@@ -2115,7 +2276,7 @@ pub const Repo = struct {
     /// A file's bytes as commit `id` has it, owned by `gpa`; null where the
     /// commit has no such file.
     pub fn blobAt(self: Repo, gpa: std.mem.Allocator, id: Oid, path: []const u8) ?[]u8 {
-        const path_z = gpa.dupeZ(u8, path) catch return null;
+        const path_z = gpa.dupeSentinel(u8, path, 0) catch return null;
         defer gpa.free(path_z);
         const blob_id = self.entryAt(id, path_z) orelse return null;
         var blob: ?*c.git_blob = null;
@@ -2200,13 +2361,21 @@ pub const Repo = struct {
         _ = c.git_stash_foreach(self.ptr, findStash, &find);
         return find.at;
     }
+
+    /// As `stashIndex`, past entry `after`: the same commit stored twice —
+    /// a stash renamed — has the older entry further down.
+    pub fn stashIndexAfter(self: Repo, id: Oid, after: usize) ?usize {
+        var find: StashFind = .{ .id = id, .from = after + 1 };
+        _ = c.git_stash_foreach(self.ptr, findStash, &find);
+        return find.at;
+    }
 };
 
-const StashFind = struct { id: Oid, at: ?usize = null };
+const StashFind = struct { id: Oid, from: usize = 0, at: ?usize = null };
 
 fn findStash(index: usize, _: [*c]const u8, stash_id: [*c]const c.git_oid, payload: ?*anyopaque) callconv(.c) c_int {
     const find: *StashFind = @ptrCast(@alignCast(payload.?));
-    if (!oidEql(stash_id.*, find.id)) return 0;
+    if (index < find.from or !oidEql(stash_id.*, find.id)) return 0;
     find.at = index;
     // Non-zero stops the walk.
     return 1;
@@ -2421,7 +2590,7 @@ fn deltaStatus(delta: c.git_delta_t) Status {
 /// them in — and alphabetical within each, except that the checked-out branch
 /// sorts to the top of the locals.
 fn refLessThan(_: void, a: Ref, b: Ref) bool {
-    if (a.kind != b.kind) return @intFromEnum(a.kind) < @intFromEnum(b.kind);
+    if (a.kind != b.kind) return @backingInt(a.kind) < @backingInt(b.kind);
     if (a.head != b.head) return a.head;
     return naturalLess(a.name, b.name);
 }
@@ -2679,6 +2848,94 @@ pub fn patchForLines(gpa: std.mem.Allocator, file: FileDiff, hunk: u32, picked: 
     return try out.toOwnedSlice(gpa);
 }
 
+/// The picked lines of every hunk of `file`, as one patch: the hunks
+/// `patchForLines` makes, under one header. Each hunk's start on the side
+/// the patch is applied to is the file's own; on the other it moves by what
+/// the hunks before it added or took away. Null when nothing is picked.
+pub fn patchForPicked(gpa: std.mem.Allocator, file: FileDiff, picked: []const bool, reverse: bool) error{OutOfMemory}!?[]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var delta: i64 = 0;
+    var any = false;
+    var hunk: u32 = 0;
+    while (hunk < file.hunk_count) : (hunk += 1) {
+        const one = (try patchForLines(gpa, file, hunk, picked, reverse)) orelse continue;
+        defer gpa.free(one);
+        const at = std.mem.indexOf(u8, one, "\n@@ ") orelse continue;
+        const head_end = std.mem.indexOfScalarPos(u8, one, at + 1, '\n') orelse continue;
+        const counts = parseHunkCounts(one[at + 1 .. head_end]) orelse continue;
+        if (!any) try out.appendSlice(gpa, one[0 .. at + 1]);
+        any = true;
+        // Forward, the old side is what is there; backwards, the new one.
+        var old_start: i64 = counts[0];
+        var new_start: i64 = counts[2];
+        if (reverse) old_start = new_start - delta else new_start = old_start + delta;
+        try out.print(gpa, "@@ -{d},{d} +{d},{d} @@\n", .{ @max(0, old_start), counts[1], @max(0, new_start), counts[3] });
+        try out.appendSlice(gpa, one[head_end + 1 ..]);
+        delta += @as(i64, counts[3]) - @as(i64, counts[1]);
+    }
+    if (!any) {
+        out.deinit(gpa);
+        return null;
+    }
+    return try out.toOwnedSlice(gpa);
+}
+
+/// "@@ -12,7 +12,8 @@" -> 12, 7, 12, 8, as `patchForLines` writes it.
+fn parseHunkCounts(header: []const u8) ?[4]u32 {
+    var it = std.mem.tokenizeAny(u8, header, " ,-+@");
+    var v: [4]u32 = undefined;
+    for (&v) |*x| x.* = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
+    return v;
+}
+
+test "a commit dated before its parent still goes above it" {
+    const id = struct {
+        fn of(b: u8) Oid {
+            var o: Oid = std.mem.zeroes(Oid);
+            o.id[0] = b;
+            return o;
+        }
+    }.of;
+    // Walked by date: the parent B came out first, its clock being ahead;
+    // C is another branch's, after both.
+    const ids = [_]Oid{ id(2), id(1), id(3) };
+    const parents = [_][]const Oid{ &.{}, &.{id(2)}, &.{} };
+    const out = try Repo.topoWithin(std.testing.allocator, &ids, &parents);
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualSlices(u8, &id(1).id, &out[0].id);
+    try std.testing.expectEqualSlices(u8, &id(2).id, &out[1].id);
+    try std.testing.expectEqualSlices(u8, &id(3).id, &out[2].id);
+}
+
+test "picked lines across hunks make one patch, the later hunks moved by the earlier" {
+    var lines = [_]DiffLine{
+        .{ .kind = .hunk_header, .text = "@@ -1,2 +1,3 @@", .old_no = 0, .new_no = 0, .hunk = 0 },
+        .{ .kind = .context, .text = "a", .old_no = 1, .new_no = 1, .hunk = 0 },
+        .{ .kind = .addition, .text = "A", .old_no = 0, .new_no = 2, .hunk = 0 },
+        .{ .kind = .context, .text = "b", .old_no = 2, .new_no = 3, .hunk = 0 },
+        .{ .kind = .hunk_header, .text = "@@ -10,2 +11,3 @@", .old_no = 0, .new_no = 0, .hunk = 1 },
+        .{ .kind = .context, .text = "j", .old_no = 10, .new_no = 11, .hunk = 1 },
+        .{ .kind = .addition, .text = "J", .old_no = 0, .new_no = 12, .hunk = 1 },
+        .{ .kind = .context, .text = "k", .old_no = 11, .new_no = 13, .hunk = 1 },
+    };
+    const file: FileDiff = .{ .path = "f", .old_path = "f", .status = .modified, .lines = &lines, .hunk_count = 2, .binary = false };
+    const both = [_]bool{ false, false, true, false, false, false, true, false };
+    const p = (try patchForPicked(std.testing.allocator, file, &both, false)).?;
+    defer std.testing.allocator.free(p);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, p, "diff --git"));
+    try std.testing.expect(std.mem.endsWith(u8, p, "@@ -1,2 +1,3 @@\n a\n+A\n b\n@@ -10,2 +11,3 @@\n j\n+J\n k\n"));
+
+    // Only the second: nothing before it moves it.
+    const second = [_]bool{ false, false, false, false, false, false, true, false };
+    const q = (try patchForPicked(std.testing.allocator, file, &second, false)).?;
+    defer std.testing.allocator.free(q);
+    try std.testing.expect(std.mem.endsWith(u8, q, "@@ -10,2 +10,3 @@\n j\n+J\n k\n"));
+
+    const none: [8]bool = @splat(false);
+    try std.testing.expectEqual(@as(?[]u8, null), try patchForPicked(std.testing.allocator, file, &none, false));
+}
+
 /// "@@ -12,7 +12,8 @@ fn x" -> 12, 12. A missing count is git's way of saying 1.
 fn parseHunkStarts(header: []const u8) ?[2]u32 {
     var it = std.mem.tokenizeScalar(u8, header, ' ');
@@ -2714,7 +2971,7 @@ test "a patch of picked lines keeps the rest as the side it applies to" {
     defer std.testing.allocator.free(back);
     try std.testing.expect(std.mem.endsWith(u8, back, "@@ -1,3 +1,3 @@\n a\n-b\n+B\n C\n"));
 
-    const none = [_]bool{false} ** 6;
+    const none: [6]bool = @splat(false);
     try std.testing.expectEqual(@as(?[]u8, null), try patchForLines(std.testing.allocator, file, 0, &none, false));
 
     // "3" lost its newline's absence and gained a "4". Unstaging only the
@@ -3014,7 +3271,7 @@ test "a rebase todo never opens with a squash" {
     try std.testing.expect(std.mem.endsWith(u8, todo, " third\n"));
     // Only the third stays a squash; the second was promoted to pick.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, todo, "squash "));
-    try std.testing.expect(std.mem.startsWith(u8, todo, "drop " ++ "0" ** 40 ++ " gone\n"));
+    try std.testing.expect(std.mem.startsWith(u8, todo, "drop " ++ @as([40]u8, @splat('0')) ++ " gone\n"));
 }
 
 test "an empty rebase todo says noop rather than nothing" {
@@ -3039,7 +3296,6 @@ test "a filter of picked branches walks those, and only those" {
     try std.testing.expect(!filter.walks(.{ .name = "b", .kind = .local, .target = z, .head = true }));
     try std.testing.expect(filter.walks(.{ .name = "c", .kind = .remote, .target = z, .head = false }));
 }
-
 
 test "a splice takes a text back to what it was, and only the text it left" {
     const a = std.testing.allocator;

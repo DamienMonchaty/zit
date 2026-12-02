@@ -4,7 +4,7 @@
 //! the caller runs as a job.
 
 const std = @import("std");
-const run = @import("run.zig");
+const run = @import("../core/run.zig");
 const github = @import("github.zig");
 
 pub const Host = enum { none, github };
@@ -224,6 +224,13 @@ const ISSUES_QUERY =
     \\issues(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title author{login} labels(first:20){nodes{name}}}}}}
 ;
 
+/// One issue in full: what it says and every comment on it.
+const ISSUE_QUERY =
+    \\query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){
+    \\number title body state createdAt author{login} labels(first:20){nodes{name}}
+    \\comments(first:100){nodes{author{login} body createdAt}}}}}
+;
+
 /// `T`'s GraphQL connection: its nodes, any of which may be null.
 fn Nodes(comptime T: type) type {
     return struct { nodes: []const ?T = &.{} };
@@ -320,6 +327,11 @@ pub fn deinit() void {
     if (issues_worker) |w| w.deinit(io);
     issues_worker = null;
     clearIssues();
+    if (issue_worker) |w| w.deinit(io);
+    issue_worker = null;
+    clearIssue();
+    issue_error.deinit(gpa);
+    issue_error = .empty;
     issues_error.deinit(gpa);
     issues_error = .empty;
     if (ci_worker) |w| w.deinit(io);
@@ -1018,7 +1030,8 @@ fn readCi(json: []const u8) !void {
 // === Issues ===
 //
 // The open issues, listed the way the requests are, into an arena of their
-// own. Opening and filing one is GitHub's own page.
+// own; one read in full when it is opened, its comments with it. Filing one
+// is GitHub's own page.
 
 pub const Issue = struct {
     number: u32,
@@ -1083,6 +1096,118 @@ pub fn pumpIssues() bool {
     issues = list_out;
     issues_status = .ready;
     return true;
+}
+
+pub const IssueDetail = struct {
+    number: u32,
+    title: []const u8 = "",
+    body: []const u8 = "",
+    /// OPEN or CLOSED.
+    state: []const u8 = "",
+    author: []const u8 = "",
+    created: []const u8 = "",
+    labels: []const []const u8 = &.{},
+    comments: []const Note = &.{},
+};
+
+/// The issue opened, read in full; null while it is read.
+pub var issue: ?IssueDetail = null;
+pub var issue_status: Status = .idle;
+pub var issue_error: std.ArrayList(u8) = .empty;
+var issue_arena: ?std.heap.ArenaAllocator = null;
+var issue_worker: ?*run.Capture = null;
+/// The issue wanted, null once cleared: a read for any other is dropped.
+var issue_wanted: ?u32 = null;
+var issue_worker_number: u32 = 0;
+
+pub fn clearIssue() void {
+    if (issue_arena) |*a| a.deinit();
+    issue_arena = null;
+    issue = null;
+    issue_status = .idle;
+    issue_wanted = null;
+}
+
+/// Read issue `number` in full. The one on screen stays until the answer
+/// replaces it.
+pub fn loadIssue(cwd: []const u8, number: u32) void {
+    if (!initialised or host == .none or !github.signedIn()) return;
+    issue_wanted = number;
+    if (issue_worker != null) return;
+    var extra: [32]u8 = undefined;
+    const v = vars(std.fmt.bufPrint(&extra, ",\"number\":{d}", .{number}) catch return) catch return;
+    defer gpa.free(v);
+    issue_worker = github.graphql(cwd, ISSUE_QUERY, v) catch return;
+    issue_worker_number = number;
+    if (issue == null) issue_status = .loading;
+}
+
+/// Land a finished issue read. Once a frame; true when one landed.
+pub fn pumpIssue() bool {
+    const w = issue_worker orelse return false;
+    if (!w.finished()) return false;
+    defer {
+        w.deinit(io);
+        issue_worker = null;
+    }
+    const n = issue_wanted orelse return true;
+    if (n != issue_worker_number or !std.mem.eql(u8, w.cwd, current.items)) {
+        loadIssue(current.items, n);
+        return true;
+    }
+    var body: []const u8 = "";
+    if (!answerOf(w, &issue_error, &body)) {
+        issue_status = .failed;
+        return true;
+    }
+    var a: std.heap.ArenaAllocator = .init(gpa);
+    const got = parseIssue(a.allocator(), body) catch |e| {
+        a.deinit();
+        issue_status = .failed;
+        issue_error.print(gpa, "its answer could not be read ({s})", .{@errorName(e)}) catch {};
+        return true;
+    };
+    if (issue_arena) |*old| old.deinit();
+    issue_arena = a;
+    issue = got;
+    issue_status = .ready;
+    return true;
+}
+
+fn parseIssue(alloc: std.mem.Allocator, json: []const u8) !IssueDetail {
+    const IssueComment = struct { author: ?Who = null, body: ?[]const u8 = null, createdAt: ?[]const u8 = null };
+    const Node = struct {
+        number: u32,
+        title: ?[]const u8 = null,
+        body: ?[]const u8 = null,
+        state: ?[]const u8 = null,
+        createdAt: ?[]const u8 = null,
+        author: ?Who = null,
+        labels: ?Nodes(struct { name: ?[]const u8 = null }) = null,
+        comments: ?Nodes(IssueComment) = null,
+    };
+    const Answer = struct { data: ?struct { repository: ?struct { issue: ?Node = null } = null } = null };
+    const got = try std.json.parseFromSliceLeaky(Answer, alloc, json, json_opts);
+    const repo = (got.data orelse return error.NoData).repository orelse return error.NoRepository;
+    const it = repo.issue orelse return error.NoIssue;
+    var labels: std.ArrayList([]const u8) = .empty;
+    if (it.labels) |ls| for (ls.nodes) |l| if (l) |label| if (label.name) |name| try labels.append(alloc, name);
+    var comments: std.ArrayList(Note) = .empty;
+    if (it.comments) |cs| for (cs.nodes) |c| if (c) |comment| try comments.append(alloc, .{
+        .author = who(comment.author),
+        .body = comment.body orelse "",
+        .when = comment.createdAt orelse "",
+    });
+    return .{
+        .number = it.number,
+        .title = it.title orelse "",
+        .body = it.body orelse "",
+        .state = it.state orelse "",
+        .author = who(it.author),
+        .created = it.createdAt orelse "",
+        .labels = try labels.toOwnedSlice(alloc),
+        .comments = try comments.toOwnedSlice(alloc),
+    };
 }
 
 // === What a new request can be given ===
@@ -1344,9 +1469,9 @@ test "a host by its remote, and answers for another repository dropped" {
 test "a batch of commits' checks reads back by sha" {
     init(std.testing.allocator, std.testing.io);
     defer deinit();
-    const a: Sha = "a".* ** 40;
-    const b: Sha = "b".* ** 40;
-    const c: Sha = "c".* ** 40;
+    const a: Sha = @splat('a');
+    const b: Sha = @splat('b');
+    const c: Sha = @splat('c');
     try ci_asked.appendSlice(gpa, &.{ a, b, c });
     try readCi(
         \\{"data":{"repository":{"c0":{"statusCheckRollup":{"state":"FAILURE"}},"c1":{"statusCheckRollup":null},"c2":{"statusCheckRollup":{"state":"PENDING"}}}}}
@@ -1368,6 +1493,20 @@ test "what a new request can be given reads into its shape" {
     try std.testing.expectEqualStrings("", got.people[1].name);
     try std.testing.expectEqual(@as(usize, 1), got.labels.len);
     try std.testing.expectEqualStrings("d73a4a", got.labels[0].color);
+}
+
+test "an issue read in full" {
+    var a: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer a.deinit();
+    const got = try parseIssue(a.allocator(),
+        \\{"data":{"repository":{"issue":{"number":7,"title":"Crash on open","body":"It crashes.","state":"OPEN","createdAt":"2026-11-01T10:00:00Z","author":{"login":"ann"},"labels":{"nodes":[{"name":"bug"}]},"comments":{"nodes":[{"author":null,"body":"Same here","createdAt":"2026-11-02T10:00:00Z"},null]}}}}}
+    );
+    try std.testing.expectEqual(@as(u32, 7), got.number);
+    try std.testing.expectEqualStrings("It crashes.", got.body);
+    try std.testing.expectEqualStrings("bug", got.labels[0]);
+    try std.testing.expectEqual(@as(usize, 1), got.comments.len);
+    try std.testing.expectEqualStrings("ghost", got.comments[0].author);
+    try std.testing.expectEqualStrings("Same here", got.comments[0].body);
 }
 
 test "issues read into their shape" {

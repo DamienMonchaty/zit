@@ -15,7 +15,7 @@ opened in a fresh window and left alone.
 | Private_Dirty — Zit's own memory | 40 MB | 16 MB |
 | CPU while idle, window focused | 0.5 % — the goal is 0 | 0.07–0.10 % |
 
-`tools/measure.sh` checks them and fails when one is over. Last run:
+`scripts/measure.sh` checks them and fails when one is over. Last run:
 2026-10-29, ReleaseSafe, a clone of a ~3,000-commit repository **on disk**,
 warm picture cache, read 70 s after opening, two runs.
 
@@ -23,7 +23,7 @@ Private_Dirty moves with the moment it is read: 16.8 MB at 45 s, 8 MB at
 70 s in the same run, once the first fetch, the pull requests' list and a
 trim have gone by. Compare builds read at the same moment.
 
-Idle is now the watcher (`src/watch.zig`): nothing is read until inotify —
+Idle is now the watcher (`src/git/watch.zig`): nothing is read until inotify —
 ReadDirectoryChangesExW on Windows — says something changed, and a 30 s
 poll is the net under it. What is left,
 0.8 wake-ups a second, is not Zit's: 0.6 on the main thread inside SDL's
@@ -37,7 +37,7 @@ old 0.7 s poll, still without frames for a status that did not change.
 
 The first numbers there: an Intel Core i7-1185G7 under Windows 11,
 ReleaseSafe, a clone of a 1,039-commit, 2,300-file repository,
-`tools/measure.ps1` read 40 s after opening for 60 s, window focused, two
+`scripts/measure.ps1` read 40 s after opening for 60 s, window focused, two
 runs of each build, alternated.
 
 | Build | Idle CPU | Wake-ups/s | Working set | Commit |
@@ -69,17 +69,17 @@ preemption is a context switch. Measure on a quiet one.
 
 ## Method
 
-1. **Measure.** `tools/measure.sh [binary] [repository] [idle s]` runs Zit
+1. **Measure.** `scripts/measure.sh [binary] [repository] [idle s]` runs Zit
    with a throwaway config and cache and reads `/proc`: RSS and VmHWM in
    `status`, Private_Dirty in `smaps_rollup` (RSS counts shared pages —
    the GPU driver's, the fonts — that are not Zit's to save), and the
    process's ticks in `stat` over the idle window. On Windows,
-   `tools/measure.ps1` reads the same from the kernel: working set (the
+   `scripts/measure.ps1` reads the same from the kernel: working set (the
    RSS), private working set, commit, CPU time and every thread's context
    switches; `-Focus` puts the window in front, `-Renderer` picks SDL's
    renderer. `CACHE=dir` keeps the
    picture cache between runs, `SETTLE=s` waits longer before measuring.
-2. **Where the time goes.** `tools/profile.sh [repository] [samples]`
+2. **Where the time goes.** `scripts/profile.sh [repository] [samples]`
    samples every thread's stack with `eu-stack` on an unstripped build and
    counts the frames: who is busy, and inside what. No perf on this machine;
    no root needed.
@@ -125,7 +125,7 @@ every tracked file `touch`ed, `zig build bench`, three runs:
 | `status`, the repository's index | 4,323–5,211 ms |
 | `status, kept` — `git.StatusCache` | 119–169 ms |
 
-The app on it, idle, `tools/measure.ps1`: develop keeps a core busy — 99–101 %
+The app on it, idle, `scripts/measure.ps1`: develop keeps a core busy — 99–101 %
 CPU, the 0.7 s poll asking again before a read ends. With the cache, 5.9–6.3 %
 with the window in the background (a 150 ms read every 3 s), the same private
 memory (85–87 MB against 80–91).
@@ -157,7 +157,7 @@ Core Ultra 7 155H.
 | status | 16 ms | 5 ms |
 | 50 commits' diffs | 322 ms | 79 ms |
 
-`tools/measure.sh` on git/git, the picture cache kept from a first run: 79 MB
+`scripts/measure.sh` on git/git, the picture cache kept from a first run: 79 MB
 RSS (96 MB peak), 43 MB Private_Dirty, 0 % idle CPU, 0.3 wake-ups/s. With an
 empty cache the first minute is not idle — 24 % CPU — while hundreds of
 authors' pictures are fetched.
@@ -168,8 +168,17 @@ back the first one. Sorting by time alone would not stream either:
 libgit2 walks everything first for any order but none (`revwalk.c`,
 `limited`) — this said it would stream, until the code was read
 (2026-11-01). And no order at all would put a commit dated before its
-parent (clock skew) first and break the lanes. Open: a topological order
-bounded to the commits shown, worked out by Zit.
+parent (clock skew) first and break the lanes.
+
+**Done (2026-11-28):** Zit walks it itself — newest first by a queue on
+commit time, stopping at the 5,000 shown — then puts those 5,000 in
+topological order among themselves, the walk's order breaking ties
+(`dateOrder`, `topoWithin`). git/git's history read, three runs:
+**934.6 → 10.4–11.0 ms**. The order is the one it replaces: its 5,000
+commits are `git rev-list --date-order`'s first 5,000, every one in the
+same place. A commit dated before its parent still goes above it (a test).
+The author filter keeps libgit2's walk: joining the kept commits up relies
+on its order, over up to 400,000 commits.
 
 ## Bench, 2026-10-28
 
@@ -513,6 +522,80 @@ Measured on Windows (i7-1185G7) before changing any:
   moves, since nothing draws at rest. A table of refs by commit would have
   to be kept in step with every history read; left, as the search's
   filtering was.
+
+## The checklist, line by line (2026-11-28)
+
+A general optimisation checklist gone through against this file and the
+code: where each line stands. *Done* points at its section above.
+
+| Line | Where it stands |
+|---|---|
+| Measure, never suppose; RSS in `status`, ticks in `stat`, Private_Dirty | Done — *Method*, `scripts/measure.sh` |
+| Written ceilings, checked before a delivery | Done — *Ceilings* |
+| Write down what failed, with numbers | Done — *Tried and not kept*, *Wrong, measured* |
+| A bench command comparing two variants | Done — `zig build bench -- --save/--vs` |
+| Release builds without safety checks tested | Done — *Method* step 4 |
+| ReleaseFast/Small per dependency | Done — SDL, FreeType, mbedtls ReleaseSmall; Zit ReleaseSafe on purpose |
+| Strip, no unwind tables, `-Dtrace` | Done — *Binary size* |
+| Cut dependencies' options | Done — FreeType kept on measure (stb_truetype drew worse) |
+| Only the resources used | Done — Adwaita's fonts out |
+| Unstable sorts where the order is total | Done |
+| Fewer generics / `inline for` | Done — measured, little there |
+| Measure each "smaller" idea | Done — LTO grew the binary |
+| Size by symbol | Done — *Binary size* |
+| Graphics backend measured first | Done — GPU, Vulkan, OpenGL; D3D12 on Windows |
+| Big temporaries through the OS | Done — fixed `mmap` threshold |
+| Compact long-lived arenas | Done — the history's arena |
+| Per-thread cost | Done — TLS, Windows stacks |
+| Not in RAM what can live on disk | Done — undo is the reflog |
+| Grow big buffers without leaving old ones | Done — lists grow on the heap, copied once |
+| Compress what is rarely read | Not needed — a pick's undo keeps the span it changed |
+| Bound what grows with use | Done — output, history, requests, diffs, picks |
+| Give the frame arena back past a threshold | Measured, not needed: 14 KB a frame, 480 KB for the LIFO one, in the views used most; dvui keeps 90 % of that |
+| Free buffers unused for N frames | As above |
+| Allocate to the real need (decompression) | Not applicable — no decompression in Zit; curl's, pictures capped at 1 MB |
+| No allocation per frame at rest, counted | Done — a test |
+| Leaks in tests, open and close all several times | Done — a test |
+| Know the floor | Done — 16 MB dirty with no repository |
+| Event-driven loop | Done — *Idle, taken apart again* |
+| No continuous animation, no vsync | Done |
+| A test failing on frames in a loop | Done — the sweep test, and `settle` fails at 100 |
+| One wake-up a frame from other threads | Done — `wakeUi` |
+| Writes delayed, backed off | Done — 400 ms, then 0.4 → 60 s |
+| Only what is visible built | Done — graph, sidebar, diffs, lists |
+| Cache what changes with its inputs | Done where it paid |
+| Don't restart from the document's start | Done — the lexer runs on lines shown |
+| Only the active element | Done |
+| Compare in place | Done — `sameDiff` |
+| An index once a frame | Done — the sets |
+| Don't cache what costs µs | Done — the search, the refs by commit |
+| Hunt O(n²) | Done — *Quadratic, measured* |
+| Vectorised std primitives | Done |
+| SIMD after a benchmark | Measured, not needed |
+| Allocator change on the hot path, measured | Done — the `mmap` threshold |
+
+Still open, from before: the author pictures of a new repository spread
+over its first minute. (The bounded topological order is done: see *Bench,
+2026-10-29: git/git*.)
+
+Tried, not kept (2026-11-28): a 250 ms pause before each picture's lookup,
+on the fetching thread. Not measured: on git/git with an empty cache, one
+run fetched 102 pictures over 40 s (12.2 % CPU, Zit alone — curl's own is
+not counted), the next ones none at all, with the pause and without — the
+lookups stop for the session at their first failure, and the hosts had
+started refusing after the first runs. Measure it on a network that answers,
+alternating builds, before trying again.
+
+**The features of 2026-11-28** (sidebar fill and icons, group drag, line
+picks across hunks, conflict line picks, multi-branch rebase, review
+comments, focus mode, SSH keys) measured on the 23-commit demo repository,
+`scripts/measure.sh`, 20 s idle, alternated with the build before them:
+lowest runs 0.05 % idle CPU and 0.8 wake-ups a second both, RSS 30–34 MB,
+Private_Dirty 16–18 MB. Single runs of either build read 4–14 % while the
+desktop was in use — the "a mouse crossing it only ever adds" of *Method*.
+A temporary test hovered every 40 px of the window, sections folded, one
+open, all open, and found no spot where frames go on. Binary: 7,574,376 →
+7,679,592 bytes (+1.4 %).
 
 ## Wrong, measured
 
