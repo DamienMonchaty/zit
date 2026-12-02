@@ -1674,10 +1674,13 @@ pub fn diffLineRow(
         return;
     }
 
-    if (pickable and dvui.clicked(box.data(), .{})) pickClick(file, line_index.?);
-    // A request's changes: a click writes a comment on the line.
+    // A click picks the line, or on a request's changes writes a comment on
+    // it; a drag selects text, across as many lines as it goes.
     const reviewing = side == null and pr_editor.reviewing();
-    if (reviewing and dvui.clicked(box.data(), .{})) pr_editor.startComment(file.path, line);
+    if (diffSelectMouse(box.data(), row, 0)) {
+        if (pickable) pickClick(file, line_index.?);
+        if (reviewing) pr_editor.startComment(file.path, line);
+    }
 
     // A changed line's edge in its colour, as VS Code and GitKraken mark
     // them: the change is seen down the left of the view without reading.
@@ -1689,7 +1692,7 @@ pub fn diffLineRow(
 
     lineNumber(@src(), line.old_no);
     lineNumber(@src(), line.new_no);
-    codeLine(file, line_index orelse indexOfLine(file, line));
+    codeLine(file, line_index orelse indexOfLine(file, line), .{ .n = row, .r = box.data().borderRectScale().r });
     if (reviewing and pr_editor.hasPendingOn(file.path, line)) dvui.icon(@src(), "pending_mark", dvui.entypo.chat, .{ .fill_color = .{ .color = style.accent() } }, .{ .min_size_content = .{ .w = 11, .h = 11 }, .gravity_y = 0.5, .gravity_x = 1.0 });
 }
 
@@ -1705,7 +1708,7 @@ fn indexOfLine(file: git.FileDiff, line: git.DiffLine) usize {
 /// A line of code as the diff draws it: its sign, its text coloured by
 /// syntax, and — on a changed line set against the one it replaced — the
 /// part that actually changed, on a stronger ground.
-pub fn codeLine(file: git.FileDiff, index: usize) void {
+pub fn codeLine(file: git.FileDiff, index: usize, on_row: ?DiffRow) void {
     const line = file.lines[index];
     var buf: [MAX_SHOWN_LINE]u8 = undefined;
     const text = detab(&buf, line.text);
@@ -1749,9 +1752,10 @@ pub fn codeLine(file: git.FileDiff, index: usize) void {
     if (tokens.len == 0) tokens = whole[0..if (text.len > 0) 1 else 0];
     const strong = if (line.kind == .addition) style.success().opacity(0.28) else style.danger().opacity(0.28);
 
-    // One text layout for the line, not a label per token: that is what lets
-    // a drag select it and Ctrl+C copy it. A changed line in a working-tree
-    // diff is picked by its click before this sees the press.
+    // One text layout for the line, not a label per token: that is what
+    // draws a selection over it. In the unified diff the row takes the press
+    // and the selection is the diff's, across lines; in the split one it is
+    // the line's own.
     var tl = dvui.textLayout(@src(), .{ .break_lines = false }, .{
         .gravity_y = 0.5,
         .background = false,
@@ -1759,7 +1763,7 @@ pub fn codeLine(file: git.FileDiff, index: usize) void {
         .margin = dvui.Rect.all(0),
     });
     defer tl.deinit();
-    dropStaleTextSelection(tl);
+    if (on_row) |r| diffSelectionOn(tl, r, text) else dropStaleTextSelection(tl);
     for (tokens) |tok| {
         // A token split where the changed part starts and ends.
         var cuts = [_]usize{ tok.start, tok.end, tok.end, tok.end };
@@ -1783,6 +1787,227 @@ pub fn codeLine(file: git.FileDiff, index: usize) void {
             });
         }
     }
+}
+
+/// A row of the diff, its column — the split view's right half is 1 —
+/// and where it is on screen.
+pub const DiffRow = struct { n: usize, col: u1 = 0, r: dvui.Rect.Physical };
+
+/// A line's end, where a selection takes the whole of it.
+pub const LINE_END = std.math.maxInt(usize);
+
+/// The text selected in the diff, as an editor's: rows of the diff and a
+/// byte of each line as shown, from the press to where the mouse is. In the
+/// split view, in the column pressed in.
+pub var diff_sel: struct {
+    anchor: [2]usize = .{ 0, 0 },
+    end: [2]usize = .{ 0, 0 },
+    /// Where the press was, until its row turns it into a byte.
+    press: ?dvui.Point.Physical = null,
+    /// Where the press was, kept: a click moves less than a drag from it.
+    down: dvui.Point.Physical = .{},
+    /// The mouse, while the button is down and it has moved.
+    pt: ?dvui.Point.Physical = null,
+    /// The split view's column it is in.
+    col: u1 = 0,
+    /// A double click's place, until its row turns it into a word.
+    word: ?f32 = null,
+    /// A row has said where the mouse is this frame.
+    end_seen: bool = false,
+    /// The row pressed in, which has the keys: Ctrl+C and Ctrl+A.
+    focus: ?dvui.Id = null,
+    /// Which diff it is in: another one drops it.
+    diff: usize = 0,
+    /// The id the drag is captured under, and the diff's area on screen.
+    capture: dvui.Id = .zero,
+    area: dvui.Rect.Physical = .{},
+    /// Let go without a drag: a click, for the row pressed to act on.
+    click: bool = false,
+} = .{};
+
+/// The selection's two ends in reading order; null when nothing is selected.
+pub fn diffSelRange() ?[2][2]usize {
+    const a = diff_sel.anchor;
+    const b = diff_sel.end;
+    if (std.mem.eql(usize, &a, &b)) return null;
+    return if (a[0] < b[0] or (a[0] == b[0] and a[1] < b[1])) .{ a, b } else .{ b, a };
+}
+
+/// The press on a row of the diff, which starts a selection; the drag and
+/// the release are the diff's, `diffSelectDrag`, since the row pressed may
+/// scroll away under them. True for a click on this row, a press let go
+/// where it was; a second one soon after selects a word.
+pub fn diffSelectMouse(wd: *dvui.WidgetData, row: usize, col: u1) bool {
+    for (dvui.events()) |*e| {
+        if (!dvui.eventMatchSimple(e, wd)) continue;
+        const me = switch (e.evt) {
+            .mouse => |m| m,
+            else => continue,
+        };
+        switch (me.action) {
+            .focus => {
+                e.handle(@src(), wd);
+                dvui.focusWidget(wd.id, null, e.num);
+            },
+            .press => if (me.button == .left) {
+                e.handle(@src(), wd);
+                const id = diff_sel.capture;
+                diff_sel = .{ .anchor = .{ row, 0 }, .end = .{ row, 0 }, .press = me.p, .down = me.p, .col = col, .focus = wd.id, .diff = diff_sel.diff, .capture = id, .area = diff_sel.area };
+                dvui.captureMouseCustom(.{ .id = id, .rect = diff_sel.area, .subwindow_id = dvui.subwindowCurrentId() }, e.num, me.button);
+            },
+            else => {},
+        }
+    }
+    if (diff_sel.click and diff_sel.focus == wd.id) {
+        diff_sel.click = false;
+        return true;
+    }
+    return false;
+}
+
+/// The drag and release of a press on a row, on the diff's area: `id` is
+/// the selection's own, kept captured while the button is down.
+pub fn diffSelectDrag(id: dvui.Id, area: dvui.Rect.Physical) void {
+    diff_sel.capture = id;
+    diff_sel.area = area;
+    dvui.captureMouseMaintain(.{ .id = id, .rect = area, .subwindow_id = dvui.subwindowCurrentId() });
+    for (dvui.events()) |*e| {
+        if (e.handled or e.target_widgetId != id) continue;
+        const me = switch (e.evt) {
+            .mouse => |m| m,
+            else => continue,
+        };
+        switch (me.action) {
+            .motion => {
+                e.handled = true;
+                // A hand's tremble is still a click.
+                if (diff_sel.pt != null or me.p.diff(diff_sel.down).length() > 3) diff_sel.pt = me.p;
+                dvui.refresh(null, @src(), id);
+            },
+            .release => if (me.button == .left) {
+                e.handled = true;
+                dvui.captureMouse(null, e.num);
+                diff_sel.click = diff_sel.pt == null;
+                diff_sel.pt = null;
+                // On a changed line the two clicks pick it and unpick it:
+                // the word is selected and the picks are as they were.
+                if (diff_sel.click) if (diff_sel.focus) |row| if (isDoubleClick(row)) {
+                    diff_sel.word = me.p.x;
+                };
+                dvui.refresh(null, @src(), id);
+            },
+            else => {},
+        }
+    }
+}
+
+/// The diff's selection on one line: the press and the mouse turned into
+/// bytes where they fall on it, and the part of it selected lit.
+fn diffSelectionOn(tl: *dvui.TextLayoutWidget, at: DiffRow, text: []const u8) void {
+    const s = &diff_sel;
+    if (at.col != s.col) {
+        tl.selection.* = .{};
+        return;
+    }
+    const rs = tl.data().contentRectScale();
+    if (s.press) |p| if (at.n == s.anchor[0]) {
+        s.anchor[1] = byteAt(text, p.x - rs.r.x, rs.s);
+        s.end = s.anchor;
+        s.press = null;
+    };
+    if (s.word) |x| if (at.n == s.anchor[0]) {
+        const w = wordAt(text, byteAt(text, x - rs.r.x, rs.s));
+        s.anchor = .{ at.n, w[0] };
+        s.end = .{ at.n, w[1] };
+        s.word = null;
+    };
+    // Rows come top to bottom: the last above the mouse ends it at its end,
+    // unless the one under it, or the first below it, says otherwise.
+    if (s.pt) |p| {
+        if (p.y < at.r.y) {
+            if (!s.end_seen) s.end = .{ at.n, 0 };
+            s.end_seen = true;
+        } else if (p.y < at.r.y + at.r.h) {
+            s.end = .{ at.n, byteAt(text, p.x - rs.r.x, rs.s) };
+            s.end_seen = true;
+        } else if (!s.end_seen) s.end = .{ at.n, LINE_END };
+    }
+    const lo, const hi = diffSelRange() orelse {
+        tl.selection.* = .{};
+        return;
+    };
+    if (at.n < lo[0] or at.n > hi[0]) {
+        tl.selection.* = .{};
+        return;
+    }
+    const a = if (at.n == lo[0]) @min(lo[1], text.len) else 0;
+    const b = if (at.n == hi[0]) @min(hi[1], text.len) else text.len;
+    tl.selection.* = .{ .start = a, .end = b, .cursor = b };
+}
+
+/// The byte of `text`, drawn in the code font, nearest `dx` physical pixels
+/// from its start.
+fn byteAt(text: []const u8, dx: f32, scale: f32) usize {
+    const font = style.code();
+    var x: f32 = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const next = @min(text.len, i + (std.unicode.utf8ByteSequenceLength(text[i]) catch 1));
+        const w = font.textSize(text[i..next]).w * scale;
+        if (dx < x + w / 2) return i;
+        x += w;
+        i = next;
+    }
+    return text.len;
+}
+
+/// The word around byte `at` of `text`: letters, digits and `_`, or the
+/// one other character there.
+fn wordAt(text: []const u8, at: usize) [2]usize {
+    const isWord = struct {
+        fn f(c: u8) bool {
+            return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+        }
+    }.f;
+    if (at >= text.len) return .{ text.len, text.len };
+    if (!isWord(text[at])) return .{ at, at + 1 };
+    var a = at;
+    while (a > 0 and isWord(text[a - 1])) a -= 1;
+    var b = at;
+    while (b < text.len and isWord(text[b])) b += 1;
+    return .{ a, b };
+}
+
+test "a double click's word runs over letters, digits and _, and stops at the rest" {
+    try std.testing.expectEqual([2]usize{ 4, 12 }, wordAt("foo(bar_baz2);", 6));
+    try std.testing.expectEqual([2]usize{ 3, 4 }, wordAt("foo(bar);", 3));
+    try std.testing.expectEqual([2]usize{ 3, 3 }, wordAt("foo", 3));
+}
+
+/// The byte of a raw line where its `shown` byte, tabs spread, falls: what
+/// is copied is the line as it is, tabs and all.
+pub fn rawOffset(raw: []const u8, shown: usize) usize {
+    const text = if (std.mem.endsWith(u8, raw, "\r")) raw[0 .. raw.len - 1] else raw;
+    var n: usize = 0;
+    var col: usize = 0;
+    for (text, 0..) |ch, i| {
+        if (n >= shown) return i;
+        if (ch == '\t') {
+            const spaces = TAB_WIDTH - col % TAB_WIDTH;
+            n += spaces;
+            col += spaces;
+        } else {
+            n += 1;
+            if (ch & 0xC0 != 0x80) col += 1;
+        }
+    }
+    return text.len;
+}
+
+test "a byte as shown, tabs spread, is found again in the raw line" {
+    try std.testing.expectEqual(@as(usize, 2), rawOffset("ab\tc", 2));
+    try std.testing.expectEqual(@as(usize, 3), rawOffset("ab\tc", TAB_WIDTH));
+    try std.testing.expectEqual(@as(usize, 4), rawOffset("ab\tc\r", 99));
 }
 
 /// A text layout keeps its selection, and draws it, focused or not: without

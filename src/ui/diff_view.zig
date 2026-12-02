@@ -137,10 +137,12 @@ fn splitHalf(
     defer box.deinit();
 
     const l = line orelse return;
+    // A click picks the line; a drag selects text down its column.
+    const row = id / 2;
+    const col: u1 = @intCast(id % 2);
+    if (rebase_view.diffSelectMouse(box.data(), row, col) and pickable) rebase_view.togglePicked(line_index, file.lines.len);
     rebase_view.lineNumber(@src(), if (kind == .addition) l.new_no else if (kind == .deletion) l.old_no else if (x > 0) l.new_no else l.old_no);
-    rebase_view.codeLine(file, line_index);
-
-    if (pickable and dvui.clicked(box.data(), .{})) rebase_view.togglePicked(line_index, file.lines.len);
+    rebase_view.codeLine(file, line_index, .{ .n = row, .col = col, .r = box.data().borderRectScale().r });
 }
 
 /// How the diff is read: whitespace counted or not, and how much context
@@ -349,12 +351,14 @@ pub fn diffPanel() void {
     defer if (marker_area) |area| diffMarkers(area, d, total_rows);
 
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &app.diff_scroll }, .{
+        .tag = "diff:lines",
         .expand = .both,
         .background = false,
         .padding = dvui.Rect.all(0),
     });
     defer scroll.deinit();
     marker_area = scroll.data().borderRectScale();
+    diffSelectionFrame(d, marker_area.?, scroll.data().id.update("selection"));
 
     const width = @max(app.diff_scroll.viewport.w, 320);
 
@@ -399,6 +403,83 @@ pub fn diffPanel() void {
             row += 1;
         }
     }
+}
+
+/// The diff's selection, each frame: dropped when the diff is another one
+/// or seen another way; the view scrolled while a drag is past its top or
+/// bottom; Ctrl+C and Ctrl+A once a row of it has been pressed.
+fn diffSelectionFrame(d: git.Diff, area: dvui.RectScale, id: dvui.Id) void {
+    const sel = &rebase_view.diff_sel;
+    const key = @intFromPtr(d.files.ptr) +% @intFromBool(diff_split);
+    if (sel.diff != key) sel.* = .{ .diff = key };
+    sel.end_seen = false;
+    rebase_view.diffSelectDrag(id, area.r);
+    if (sel.pt) |p| {
+        const r = area.r;
+        const over = if (p.y < r.y) p.y - r.y else if (p.y > r.y + r.h) p.y - (r.y + r.h) else 0;
+        if (over != 0) {
+            // Faster the further past the edge, as editors do.
+            const si = &app.diff_scroll;
+            si.viewport.y = std.math.clamp(si.viewport.y + over / area.s / 4, 0, @max(0, si.virtual_size.h - si.viewport.h));
+            dvui.refresh(null, @src(), null);
+        }
+    }
+    const focus = sel.focus orelse return;
+    for (dvui.events()) |*e| {
+        const ke = switch (e.evt) {
+            .key => |k| k,
+            else => continue,
+        };
+        if (e.handled or e.target_widgetId != focus or ke.action == .up) continue;
+        if (ke.matchBind("copy")) {
+            e.handled = true;
+            dvui.clipboardTextSet(selectedText(dvui.currentWindow().arena(), d) catch continue);
+        } else if (ke.matchBind("select_all")) {
+            e.handled = true;
+            sel.anchor = .{ 0, 0 };
+            sel.end = .{ rebase_view.LINE_END, rebase_view.LINE_END };
+            dvui.refresh(null, @src(), null);
+        }
+    }
+}
+
+/// The lines the diff's selection covers, as they are in the file, one per
+/// line of text; in the split view, those of its column.
+pub fn selectedText(a: std.mem.Allocator, d: git.Diff) ![]const u8 {
+    const lo, const hi = rebase_view.diffSelRange() orelse return "";
+    var out: std.ArrayList(u8) = .empty;
+    var first = true;
+    if (diff_split) {
+        const end = @min(hi[0] + 1, split_rows.items.len);
+        for (@min(lo[0], end)..end) |r| {
+            const sr = split_rows.items[r];
+            const li = if (rebase_view.diff_sel.col == 0) sr.left else sr.right;
+            if (sr.kind != .pair or li == NO_LINE) continue;
+            try appendSelected(a, &out, &first, d.files[sr.file].lines[li], r, lo, hi);
+        }
+        return out.items;
+    }
+    var row: usize = 0;
+    for (d.files) |file| {
+        row += FILE_ROWS;
+        for (file.lines) |line| {
+            defer row += 1;
+            if (row < lo[0] or row > hi[0] or line.kind == .hunk_header) continue;
+            try appendSelected(a, &out, &first, line, row, lo, hi);
+        }
+    }
+    return out.items;
+}
+
+/// One line's part of the selection, as it is in the file.
+fn appendSelected(a: std.mem.Allocator, out: *std.ArrayList(u8), first: *bool, line: git.DiffLine, row: usize, lo: [2]usize, hi: [2]usize) !void {
+    var buf: [rebase_view.MAX_SHOWN_LINE]u8 = undefined;
+    const shown = rebase_view.detab(&buf, line.text);
+    const s = if (row == lo[0]) @min(lo[1], shown.len) else 0;
+    const e = if (row == hi[0]) @min(hi[1], shown.len) else shown.len;
+    if (!first.*) try out.append(a, '\n');
+    first.* = false;
+    try out.appendSlice(a, line.text[rebase_view.rawOffset(line.text, s)..rebase_view.rawOffset(line.text, e)]);
 }
 
 /// A file whose bytes dvui can draw.

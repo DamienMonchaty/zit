@@ -7643,3 +7643,142 @@ test "a column dragged as wide as it may go hides none" {
     graph_view.col_author += 1;
     try std.testing.expect(!graph_view.columnsShown().sha);
 }
+
+// A drag over the diff selects what it goes over, line after line, as an
+// editor does — not the first line alone — and Ctrl+A takes all of it.
+test "a drag over the diff's lines selects them all, and they are what is copied" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "f.txt", "one\n\ttwo\nthree\nfour\nfive\n");
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectCommitFile(app.history.?.commits[0].id, "f.txt");
+    try dvui.testing.settle(frameArrowCursor);
+
+    // Rows: the file's header (2), the hunk's, then a row per line.
+    const lines = try tagRect("diff:lines");
+    const s = lines.h / app.diff_scroll.viewport.h;
+    const rh = style.diff_row * @max(1, style.code_scale) * s;
+    const rowY = struct {
+        fn at(l: dvui.Rect.Physical, h: f32, row: usize) f32 {
+            return l.y + (@as(f32, @floatFromInt(row)) + 0.5) * h - app.diff_scroll.viewport.y;
+        }
+    }.at;
+    const cw = dvui.currentWindow();
+    _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 2, .y = rowY(lines, rh, 3) } });
+    _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrowCursor);
+    for (1..11) |k| {
+        const f: f32 = @floatFromInt(k);
+        _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 2 + f * 60, .y = rowY(lines, rh, 3) + f * rh * 3 / 10 } });
+        _ = try dvui.testing.step(frameArrowCursor);
+    }
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrowCursor);
+
+    const a = cw.arena();
+    try std.testing.expectEqualStrings("one\n\ttwo\nthree\nfour", try diff_view.selectedText(a, app.diff.?));
+
+    try pressFrame(.a, .lcontrol);
+    try std.testing.expectEqualStrings("one\n\ttwo\nthree\nfour\nfive", try diff_view.selectedText(a, app.diff.?));
+
+    // A click with no drag selects nothing.
+    try clickAt(.{ .x = lines.x + 2, .y = rowY(lines, rh, 4) });
+    try std.testing.expectEqualStrings("", try diff_view.selectedText(a, app.diff.?));
+}
+
+// Past the bottom of the diff, a drag scrolls it and the selection follows;
+// a double click selects a word; in the split view a drag stays in its column.
+test "a drag past the diff's edge scrolls it, a double click takes a word, and split keeps to a column" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+    defer diff_view.diff_split = false;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(app.gpa);
+    for (0..200) |i| try body.print(app.gpa, "line_{d} word\n", .{i});
+    try makeTestRepo(&tmp, dir, "f.txt", body.items);
+    // A second commit, one line changed: the split view's two columns.
+    try tmp.dir.writeFile(app.app_io, .{ .sub_path = "f.txt", .data = "line_0 word\nnew_1 word\nline_2 word\n" });
+    try expectGit(dir, &.{ "commit", "-qam", "short" });
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectCommitFile(app.history.?.commits[1].id, "f.txt");
+    try dvui.testing.settle(frameArrowCursor);
+
+    const lines = try tagRect("diff:lines");
+    const s = lines.h / app.diff_scroll.viewport.h;
+    const rh = style.diff_row * @max(1, style.code_scale) * s;
+    const cw = dvui.currentWindow();
+    const a = cw.arena();
+
+    // Pressed on the first line, dragged below the view and held there.
+    _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 2, .y = lines.y + 3.5 * rh } });
+    _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 400, .y = lines.y + lines.h + 60 } });
+    for (0..30) |_| _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expect(app.diff_scroll.viewport.y > 0);
+    const visible: usize = @intFromFloat(lines.h / rh);
+    const sel = try diff_view.selectedText(a, app.diff.?);
+    try std.testing.expect(std.mem.startsWith(u8, sel, "line_0 word\nline_1 word\n"));
+    try std.testing.expect(std.mem.count(u8, sel, "\n") > visible);
+
+    // A double click on a word: that word. Where the code starts is the
+    // layout's, so the clicks go along the line until one lands in it.
+    app.diff_scroll.viewport.y = 0;
+    try dvui.testing.settle(frameArrowCursor);
+    var x = lines.x + 2;
+    var word: []const u8 = "";
+    while (word.len == 0 and x < lines.x + 400) : (x += 8) {
+        try doubleClickAt(.{ .x = x, .y = lines.y + 4.5 * rh });
+        word = try diff_view.selectedText(a, app.diff.?);
+    }
+    try std.testing.expectEqualStrings("line_1", word);
+
+    // The split view of the short commit: a drag down the right column copies
+    // the new lines only.
+    app.selectCommitFile(app.history.?.commits[0].id, "f.txt");
+    diff_view.diff_split = true;
+    try dvui.testing.settle(frameArrowCursor);
+    const right = lines.x + lines.w * 0.75;
+    _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + lines.w / 2 + 2, .y = lines.y + 3.5 * rh } });
+    _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrowCursor);
+    for (1..11) |k| {
+        const f: f32 = @floatFromInt(k);
+        _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = right, .y = lines.y + 3.5 * rh + f * rh * 0.2 } });
+        _ = try dvui.testing.step(frameArrowCursor);
+    }
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrowCursor);
+    try std.testing.expectEqualStrings("line_0 word\nnew_1 word\nline_2 word", try diff_view.selectedText(a, app.diff.?));
+}
