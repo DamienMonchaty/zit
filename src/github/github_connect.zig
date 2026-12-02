@@ -203,7 +203,11 @@ pub fn groupChip(g: usize, group: tab_strip.TabGroup, hue: dvui.Color) dvui.Rect
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{
         .id_extra = g,
-        .tag = dialog_views.frameTag("group", group.name),
+        // Two groups may share a name; a tag is one widget's, so the second
+        // goes without — dvui frames a repeated tag in red.
+        .tag = for (tab_strip.groups.items[0..g]) |other| {
+            if (std.mem.eql(u8, other.name, group.name)) break null;
+        } else dialog_views.frameTag("group", group.name),
         .gravity_y = 0.5,
         .background = true,
         .color_fill = .{ .color = if (lit) style.accentDim() else dvui.Color.transparent },

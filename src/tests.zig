@@ -2687,6 +2687,12 @@ test "a group dragged by its label onto another's takes its place, tabs and all"
     try std.testing.expectEqualStrings("Two", tab_strip.groups.items[2].name);
     // A drag is no click: neither label folded.
     try std.testing.expect(!tab_strip.groups.items[1].collapsed and !tab_strip.groups.items[2].collapsed);
+
+    // Two groups of one name: drawn without a repeated tag, which dvui logs
+    // as an error — and frames in red.
+    tab_strip.renameGroup(2, "One");
+    try dvui.testing.settle(frameArrowCursor);
+    _ = try tagRect("group:One");
 }
 
 test "a tab dragged onto another takes its place, and the one shown stays shown" {
