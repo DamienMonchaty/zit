@@ -668,6 +668,10 @@ pub var tab_drag: [2]usize = .{ 0, 0 };
 /// The tab a drag was over last frame, lit this one.
 pub var tab_drop_over: ?[2]usize = null;
 pub var tab_drop_seen: ?[2]usize = null;
+/// Where a dragged tab would go, last frame: a line between two tabs, its x
+/// in physical pixels.
+pub var tab_drop_line: ?f32 = null;
+pub var tab_drop_line_seen: ?f32 = null;
 
 /// The tab on the move, under the cursor as a branch is: its badge and
 /// name, a little below and right of the pointer, deaf to the mouse.
@@ -790,7 +794,7 @@ pub fn groupGhost() void {
 
 /// A tab dragged onto this one goes before it or after it, by the half of it
 /// the pointer is let go on — so the end of a group can be reached too.
-fn tabDrop(wd: *dvui.WidgetData, slot: [2]usize) void {
+fn tabDrop(wd: *dvui.WidgetData, slot: [2]usize, face: dvui.Rect.Physical) void {
     if (!dvui.dragName(TAB_DRAG_NAME)) return;
     if (tab_drag[0] == slot[0] and tab_drag[1] == slot[1]) return;
     const rect = wd.borderRectScale().r;
@@ -798,7 +802,12 @@ fn tabDrop(wd: *dvui.WidgetData, slot: [2]usize) void {
         if (e.evt != .mouse) continue;
         if (!dvui.eventMatch(e, .{ .id = wd.id, .r = rect, .drag_name = TAB_DRAG_NAME })) continue;
         const me = e.evt.mouse;
-        if (me.action == .position) tab_drop_seen = slot;
+        if (me.action == .position) {
+            tab_drop_seen = slot;
+            // In the gap before or after it, by the half the pointer is on.
+            const gap = TAB_GAP / 2 * dvui.windowNaturalScale();
+            tab_drop_line_seen = if (me.p.x > rect.x + rect.w / 2) face.x + face.w + gap else face.x - gap;
+        }
         if (me.action == .release and me.button.pointer()) {
             e.handle(@src(), wd);
             dvui.dragEnd(me.button);
@@ -889,7 +898,7 @@ pub fn tabButton(src: std.builtin.SourceLocation, id: usize, name: []const u8, h
     // Around the button's own handling, as a branch row does: the release
     // that ends a drag is this tab's, the press may start one.
     if (look.slot) |slot| {
-        tabDrop(bw.data(), slot);
+        tabDrop(bw.data(), slot, face_rs.r);
         // A group let go on a tab takes the place of that tab's group — the
         // way onto tabs in no group, which have no label.
         groupReorderDrop(bw.data(), slot[0]);

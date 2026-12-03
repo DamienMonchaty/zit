@@ -6632,6 +6632,10 @@ test "dragging a tab onto another moves it there" {
         _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = from.x + (to.x - from.x) * f, .y = from.y } });
         _ = try dvui.testing.step(frameArrow);
     }
+    // Before it is let go, a line says where it goes: after c, past its edge.
+    _ = try dvui.testing.step(frameArrow);
+    const line = github_connect.tab_drop_line orelse return error.NoDropLine;
+    try std.testing.expect(line > c.x + c.w and line < c.x + c.w + 40);
     _ = try cw.addEventMouseButton(.left, .release);
     try dvui.testing.settle(frameArrow);
 
@@ -6652,6 +6656,10 @@ test "dragging a tab onto another moves it there" {
         _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = b.x + (plus.x - b.x) * f, .y = b.y } });
         _ = try dvui.testing.step(frameArrow);
     }
+    // Past the last tab, the line is at the end of the tabs, before the +.
+    _ = try dvui.testing.step(frameArrow);
+    const end_line = github_connect.tab_drop_line orelse return error.NoDropLine;
+    try std.testing.expect(end_line <= plus.x and end_line > (dvui.tagGet("tab:2") orelse return error.TagNotFound).rect.x);
     _ = try cw.addEventMouseButton(.left, .release);
     try dvui.testing.settle(frameArrow);
     const after = tab_strip.groups.items[0].tabs.items;

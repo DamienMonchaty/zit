@@ -598,6 +598,7 @@ pub fn tabList() void {
             for (dvui.events()) |*e| {
                 if (e.evt != .mouse) continue;
                 const me = e.evt.mouse;
+                if (me.action == .position and tab_dragged and end.contains(me.p)) github_connect.tab_drop_line_seen = from;
                 if (me.action != .release or !me.button.pointer() or !end.contains(me.p)) continue;
                 e.handle(@src(), scroll.data());
                 dvui.dragEnd(me.button);
@@ -685,7 +686,18 @@ pub fn tabList() void {
         app.new_tab_open = true;
     }
 
+    // Where a dragged tab would go: a line in the accent, between the tabs
+    // it would land between, over them.
+    if (github_connect.tab_drop_line) |x| if (dvui.dragName(github_connect.TAB_DRAG_NAME)) {
+        const rs = row.data().contentRectScale();
+        (dvui.Rect.Physical{ .x = x - rs.s, .y = rs.r.y + 4 * rs.s, .w = 2 * rs.s, .h = rs.r.h - 6 * rs.s })
+            .fill(dvui.CornerRect.Physical.all(rs.s), .{ .color = .{ .color = style.accent() }, .fade = 0 });
+    };
+
     // What a drag was over this frame is lit on the next.
+    if (github_connect.tab_drop_line != github_connect.tab_drop_line_seen) dvui.refresh(null, @src(), null);
+    github_connect.tab_drop_line = github_connect.tab_drop_line_seen;
+    github_connect.tab_drop_line_seen = null;
     if (!std.meta.eql(github_connect.tab_drop_over, github_connect.tab_drop_seen)) dvui.refresh(null, @src(), null);
     github_connect.tab_drop_over = github_connect.tab_drop_seen;
     github_connect.tab_drop_seen = null;
