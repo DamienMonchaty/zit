@@ -1746,11 +1746,18 @@ pub fn codeLine(file: git.FileDiff, index: usize, on_row: ?DiffRow) void {
         .padding = dvui.Rect.all(0),
     });
 
+    const strong = if (line.kind == .addition) style.success().opacity(0.28) else style.danger().opacity(0.28);
+    codeText(file.path, text, span, strong, on_row);
+}
+
+/// A line of code, tabs spread, in one text layout coloured by the syntax
+/// of `path`: `span` of it on the `strong` ground, and the selection drawn
+/// over it — the view's, across lines, when `on_row` says where it is.
+pub fn codeText(path: []const u8, text: []const u8, span: ?[2]usize, strong: dvui.Color, on_row: ?DiffRow) void {
     var tokens_buf: [128]syntax.Token = undefined;
-    var tokens = syntax.tokenize(syntax.langOf(file.path), text, &tokens_buf);
+    var tokens = syntax.tokenize(syntax.langOf(path), text, &tokens_buf);
     var whole = [_]syntax.Token{.{ .start = 0, .end = text.len, .kind = .plain }};
     if (tokens.len == 0) tokens = whole[0..if (text.len > 0) 1 else 0];
-    const strong = if (line.kind == .addition) style.success().opacity(0.28) else style.danger().opacity(0.28);
 
     // One text layout for the line, not a label per token: that is what
     // draws a selection over it. In the unified diff the row takes the press

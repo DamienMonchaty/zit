@@ -7789,4 +7789,50 @@ test "a drag past the diff's edge scrolls it, a double click takes a word, and s
     _ = try cw.addEventMouseButton(.left, .release);
     try dvui.testing.settle(frameArrowCursor);
     try std.testing.expectEqualStrings("line_0 word\nnew_1 word\nline_2 word", try diff_view.selectedText(a, app.diff.?));
+    // Ctrl+A: the whole column, to its last line.
+    try pressFrame(.a, .lcontrol);
+    try std.testing.expectEqualStrings("line_0 word\nnew_1 word\nline_2 word", try diff_view.selectedText(a, app.diff.?));
+}
+
+// The blame's code is selected as the diff's: a drag across its lines.
+test "a drag over the blame's lines selects them, and they are what is copied" {
+    app.gpa = std.testing.allocator;
+    app.app_io = std.testing.io;
+    defer resetUiGlobals();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try git.init();
+    defer git.shutdown();
+    try makeTestRepo(&tmp, dir, "f.zig", "const a = 1;\n\tconst b = 2;\nconst c = 3;\nconst d = 4;\n");
+
+    app.openRepo(dir);
+    defer dialog_views.closeRepo();
+    defer github_actions.clearCommandError();
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 1320, .h = 840 } });
+    defer t.deinit();
+    try style.applyEmbedded(app.gpa, true);
+    app.selectBlame("f.zig");
+    try dvui.testing.settle(frameArrowCursor);
+
+    const lines = try tagRect("blame:lines");
+    const s = lines.h / app.blame_scroll.viewport.h;
+    const rh = style.diff_row * @max(1, style.code_scale) * s;
+    const cw = dvui.currentWindow();
+    _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 2, .y = lines.y + 0.5 * rh } });
+    _ = try dvui.testing.step(frameArrowCursor);
+    _ = try cw.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(frameArrowCursor);
+    for (1..11) |k| {
+        const f: f32 = @floatFromInt(k);
+        _ = try cw.addEventMouseMotion(.{ .pt = .{ .x = lines.x + 2 + f * 60, .y = lines.y + 0.5 * rh + f * rh * 0.2 } });
+        _ = try dvui.testing.step(frameArrowCursor);
+    }
+    _ = try cw.addEventMouseButton(.left, .release);
+    try dvui.testing.settle(frameArrowCursor);
+    const a = cw.arena();
+    try std.testing.expectEqualStrings("const a = 1;\n\tconst b = 2;\nconst c = 3;", try diff_view.blameSelectedText(a, app.blame_view.?));
+    try pressFrame(.a, .lcontrol);
+    try std.testing.expectEqualStrings("const a = 1;\n\tconst b = 2;\nconst c = 3;\nconst d = 4;", try diff_view.blameSelectedText(a, app.blame_view.?));
 }
