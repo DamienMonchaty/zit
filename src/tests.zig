@@ -283,6 +283,10 @@ fn resetUiGlobals() void {
     diff_view.clearImagePair();
     identity_view.signing_key.deinit(app.gpa);
     identity_view.signing_key = .empty;
+    inline for (.{ &identity_view.new_key_name, &identity_view.new_key_pass, &identity_view.new_key_error }) |l| {
+        l.deinit(app.gpa);
+        l.* = .empty;
+    }
     identity_view.signing_loaded = false;
     if (repo_settings.repo_prefs_job) |j| j.deinit(app.app_io);
     repo_settings.repo_prefs_job = null;

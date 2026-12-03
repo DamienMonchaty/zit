@@ -1014,6 +1014,7 @@ fn sshKeysCard() void {
     var section = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = false, .padding = settings_body_pad, .margin = .{ .y = style.space.lg } });
     defer section.deinit();
     settingsField(@src(), "SSH keys", "The public keys in ~/.ssh, with the fingerprint a host shows for each");
+    defer newSshKeyRow();
     if (ssh_keys.len == 0) {
         dvui.label(@src(), "No public key in ~/.ssh.", .{}, .{ .font = style.small(), .color_text = .{ .color = style.textFaint() }, .padding = dvui.Rect.all(0) });
         return;
@@ -1047,4 +1048,87 @@ fn sshKeysCard() void {
         }
         if (dialog_views.chipButtonTagged(@src(), dvui.entypo.copy, "Copy", false, dialog_views.frameTag("ssh_copy", key.file))) dvui.clipboardTextSet(key.line);
     }
+}
+
+/// A new key's file name and passphrase, as typed; what generating said.
+pub var new_key_name: std.ArrayList(u8) = .empty;
+pub var new_key_pass: std.ArrayList(u8) = .empty;
+pub var new_key_error: std.ArrayList(u8) = .empty;
+
+/// Under the keys: a new ed25519 pair made by ssh-keygen, its comment the
+/// identity's email, then listed with the others.
+fn newSshKeyRow() void {
+    settingsField(@src(), "New SSH key", "An ed25519 pair made in ~/.ssh by ssh-keygen; the passphrase may be left empty");
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = false });
+        defer row.deinit();
+        const name = dialog_views.textField(@src(), .{
+            .text = .{ .array_list = .{ .backing = &new_key_name, .allocator = app.gpa, .limit = 64 } },
+            .placeholder = "id_ed25519",
+        }, settingsInput().override(.{ .tag = "ssh_new_name", .margin = .{ .w = style.space.sm } }));
+        name.deinit();
+        const pass = dialog_views.textField(@src(), .{
+            .text = .{ .array_list = .{ .backing = &new_key_pass, .allocator = app.gpa, .limit = 256 } },
+            .placeholder = "Passphrase",
+            .password_char = "•",
+        }, settingsInput().override(.{ .tag = "ssh_new_pass", .margin = .{ .w = style.space.sm } }));
+        pass.deinit();
+        if (dialog_views.dialogButtonTagged(@src(), "Generate", true, "ssh_generate")) {
+            new_key_error.clearRetainingCapacity();
+            const home = github_actions.homeDir() orelse "";
+            const sep = if (@import("builtin").os.tag == .windows) "\\" else "/";
+            var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const dir = std.fmt.bufPrint(&dir_buf, "{s}" ++ sep ++ ".ssh", .{home}) catch "";
+            const file = if (std.mem.trim(u8, new_key_name.items, " ").len > 0) std.mem.trim(u8, new_key_name.items, " ") else "id_ed25519";
+            if (generateSshKey(app.gpa, dir, file, identity_email.items, new_key_pass.items)) |why| {
+                new_key_error.appendSlice(app.gpa, why) catch {};
+            } else {
+                new_key_name.clearRetainingCapacity();
+                ssh_loaded = false;
+            }
+            // Not kept a moment longer than it was needed.
+            @memset(new_key_pass.items, 0);
+            new_key_pass.clearRetainingCapacity();
+        }
+    }
+    if (new_key_error.items.len > 0) dvui.label(@src(), "{s}", .{new_key_error.items}, .{ .font = style.small(), .color_text = .{ .color = style.danger() }, .padding = dvui.Rect.all(0), .margin = .{ .y = style.space.xs } });
+}
+
+/// Makes `dir`/`name` and its `.pub` with ssh-keygen. Null when done, or why
+/// not: a name that is not a plain file name, a key already there — never
+/// overwritten — or what ssh-keygen said.
+pub fn generateSshKey(gpa: std.mem.Allocator, dir: []const u8, name: []const u8, comment: []const u8, passphrase: []const u8) ?[]const u8 {
+    if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\\:") != null or name[0] == '.' or std.mem.endsWith(u8, name, ".pub"))
+        return "A key's name is a plain file name, such as id_ed25519.";
+    std.Io.Dir.cwd().createDirPath(app.app_io, dir) catch return "~/.ssh could not be made.";
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const sep = if (@import("builtin").os.tag == .windows) "\\" else "/";
+    const path = std.fmt.bufPrint(&path_buf, "{s}" ++ sep ++ "{s}", .{ dir, name }) catch return "That path is too long.";
+    if (std.Io.Dir.cwd().access(app.app_io, path, .{})) |_| return "A key of that name is already there; it is kept." else |_| {}
+    var err: std.ArrayList(u8) = .empty;
+    defer err.deinit(gpa);
+    const got = run.captureWithError(gpa, app.app_io, ".", &.{ "ssh-keygen", "-q", "-t", "ed25519", "-f", path, "-N", passphrase, "-C", comment }, &err) catch
+        return "ssh-keygen could not be run: is OpenSSH installed?";
+    gpa.free(got.out);
+    if (!got.ok) {
+        std.log.err("ssh-keygen: {s}", .{err.items});
+        return "ssh-keygen failed; what it said is in the log.";
+    }
+    return null;
+}
+
+test "a new SSH key is made, listed as a key, and never made over one that is there" {
+    app.app_io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/ssh", .{tmp.sub_path});
+    try std.testing.expectEqual(@as(?[]const u8, null), generateSshKey(std.testing.allocator, dir, "id_test", "ada@example.com", ""));
+    const text = try tmp.dir.readFileAlloc(app.app_io, "ssh/id_test.pub", std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(text);
+    const key = parseSshKey("id_test.pub", text) orelse return error.NotAKey;
+    try std.testing.expectEqualStrings("ssh-ed25519", key.kind);
+    try std.testing.expectEqualStrings("ada@example.com", key.comment);
+    try std.testing.expect(generateSshKey(std.testing.allocator, dir, "id_test", "", "") != null);
+    try std.testing.expect(generateSshKey(std.testing.allocator, dir, "../evil", "", "") != null);
 }

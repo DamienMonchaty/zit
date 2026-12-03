@@ -1120,6 +1120,9 @@ fn appDeinit(win: *dvui.Window) void {
     tab_strip.terminal_cmd.deinit(gpa);
     diff_view.clearImagePair();
     identity_view.signing_key.deinit(gpa);
+    identity_view.new_key_name.deinit(gpa);
+    identity_view.new_key_pass.deinit(gpa);
+    identity_view.new_key_error.deinit(gpa);
     if (identity_view.signing_job) |j| j.deinit(app_io);
     if (repo_settings.repo_prefs_job) |j| j.deinit(app_io);
     repo_settings.repo_name_local.deinit(gpa);
